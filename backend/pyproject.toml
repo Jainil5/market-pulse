@@ -1,0 +1,40 @@
+[project]
+name = "marketpulse-backend"
+version = "0.1.0"
+description = "MarketPulse data pipeline: NSE universe + yfinance OHLCV -> local CSVs -> Supabase"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.0",
+    "yfinance>=0.2.40",
+    "requests>=2.31",
+    "python-dotenv>=1.0",
+    "supabase>=2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.5",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["db", "jobs", "services", "services.market_data"]
+py-modules = ["config"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "external: tests that hit live network providers (deselected in CI)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
