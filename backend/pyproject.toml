@@ -22,8 +22,11 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["db", "jobs", "services", "services.market_data"]
+packages = ["db", "jobs", "services", "services.market_data", "services.news"]
 py-modules = ["config"]
+
+[tool.setuptools.package-data]
+"services.news" = ["*.csv"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

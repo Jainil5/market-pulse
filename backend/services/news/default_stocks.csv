@@ -1,0 +1,13 @@
+symbol,company_name,yahoo_ticker,sector
+RELIANCE,Reliance Industries Ltd,RELIANCE.NS,Refineries
+TCS,Tata Consultancy Services Ltd,TCS.NS,Information Technology
+INFY,Infosys Ltd,INFY.NS,Information Technology
+HDFCBANK,HDFC Bank Ltd,HDFCBANK.NS,Financial Services
+ICICIBANK,ICICI Bank Ltd,ICICIBANK.NS,Financial Services
+SBIN,State Bank of India,SBIN.NS,Financial Services
+BHARTIARTL,Bharti Airtel Ltd,BHARTIARTL.NS,Telecom
+ITC,ITC Ltd,ITC.NS,FMCG
+LT,Larsen & Toubro Ltd,LT.NS,Construction
+KOTAKBANK,Kotak Mahindra Bank Ltd,KOTAKBANK.NS,Financial Services
+AXISBANK,Axis Bank Ltd,AXISBANK.NS,Financial Services
+BAJFINANCE,Bajaj Finance Ltd,BAJFINANCE.NS,Financial Services

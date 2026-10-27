@@ -48,6 +48,23 @@ FETCH_MAX_RETRIES = int(os.getenv("FETCH_MAX_RETRIES", "3"))
 FETCH_BACKOFF_BASE_SECONDS = float(os.getenv("FETCH_BACKOFF_BASE_SECONDS", "2"))
 
 # ---------------------------------------------------------------------------
+# News ingestion (keyless open sources) — CSV store in data/news/
+# ---------------------------------------------------------------------------
+NEWS_DIR = DATA_DIR / "news"
+NEWS_FILE = NEWS_DIR / "articles.csv"
+# Seed universe used only when data/stocks.csv does not exist yet.
+DEFAULT_STOCKS_FILE = BACKEND_DIR / "services" / "news" / "default_stocks.csv"
+
+# Lookback window for each run, in hours.
+NEWS_LOOKBACK_HOURS = int(os.getenv("NEWS_LOOKBACK_HOURS", "24"))
+# Cap on articles kept per stock per source.
+NEWS_MAX_PER_QUERY = int(os.getenv("NEWS_MAX_PER_QUERY", "15"))
+# Politeness delay between provider calls, in seconds.
+NEWS_REQUEST_INTERVAL = float(os.getenv("NEWS_REQUEST_INTERVAL", "0.5"))
+# Articles older than this are pruned from the CSV store.
+NEWS_MAX_AGE_DAYS = int(os.getenv("NEWS_MAX_AGE_DAYS", "30"))
+
+# ---------------------------------------------------------------------------
 # Supabase (optional — sync is skipped when unset)
 # ---------------------------------------------------------------------------
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")

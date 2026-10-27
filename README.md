@@ -16,19 +16,24 @@ platforms rather than competing with them.
 - Python data pipeline: NSE Nifty 200 stock master (CSV download) + daily
   OHLCV via Yahoo Finance with incremental updates, IST-date dedup,
   validation, and retry/backoff.
+- News ingestion for every stock in the list from keyless open sources
+  (Google News RSS, yfinance headlines, opt-in GDELT) with normalization,
+  dedup, and symbol/company-name stock mapping into `data/news/articles.csv`.
 - Everything runs on the local CSV store in `data/` — no database required
   to use the app today.
 - Next.js 16 dashboard reading the CSVs directly: top movers, searchable
   stock directory, stock detail with Recharts price history, and a
   browser-local watchlist (localStorage).
-- News feed UI in place, empty until the ingestion pipeline (Phase 3).
+- News feed UI in place — the ingestion pipeline now writes the CSV it will
+  read; wiring the page to it is the next step.
 - Supabase migrations for the later database phase are ready in
   `supabase/` (stocks, OHLCV, news, watchlists, notifications, RLS) —
   applied whenever you decide to move off CSVs.
 
 **Next phases** (see [roadmap](#roadmap))
 
-- News ingestion worker with normalization, dedup, and stock mapping.
+- Scheduled news ingestion worker (Oracle Cloud) with checkpoints and Supabase
+  sync for the news CSVs.
 - AI event classification, sentiment, and summaries with provenance.
 - Personalized end-of-day digests and alert delivery.
 - Supabase migration from the CSV store (schema + `--sync` already built).
@@ -38,12 +43,13 @@ platforms rather than competing with them.
 
 ```
 NSE / market data providers (yfinance)
+Google News RSS / yfinance / GDELT (news)
         |
         v
 backend/ (Python jobs)          data/ (CSV store)         frontend/ (Next.js)
 fetch -> validate ----------->  stocks.csv                reads CSVs directly
                                 prices/{id}_{name}.csv --> dashboard / stocks /
-                                                            detail / news / watchlist
+                                news/articles.csv             detail / news / watchlist
 ```
 
 The app is intentionally CSV-first: the pipeline owns ingestion and
@@ -60,14 +66,15 @@ that day.
 
 ```
 backend/           Python 3.11 pipeline (jobs/scripts, no HTTP API)
-  jobs/            entrypoints (update_market_data)
+  jobs/            entrypoints (update_market_data, update_news)
   services/        market_data: fetch_stocks, fetch_prices, validate
+                   news: providers (google_news/yfinance/gdelt), fetch_news
   db/              Supabase client + CSV->Supabase sync
   tests/           pytest suite (network mocked)
 frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts
 supabase/          SQL migrations + setup guide (apply manually)
 docs/              design specs
-data/              gitignored local CSV store (stocks.csv, prices/)
+data/              gitignored local CSV store (stocks.csv, prices/, news/)
 ```
 
 ## Quickstart
@@ -89,7 +96,29 @@ python -m jobs.update_market_data
 Data lands in `data/stocks.csv` and `data/prices/*.csv`. Reruns are
 incremental and idempotent. Run tests with `pytest -q -m "not external"`.
 
-### 2. Frontend
+### 2. News ingestion
+
+```bash
+cd backend && source .venv/bin/activate
+
+# News for the whole stock list (data/stocks.csv), default sources
+python -m jobs.update_news
+
+# Quick pass: 10 stocks, last 48 hours, include keyless GDELT
+python -m jobs.update_news --limit 10 --hours 48 --sources google_news,yfinance,gdelt
+
+# Specific tickers
+python -m jobs.update_news --symbols RELIANCE,TCS,INFY
+```
+
+Articles land in `data/news/articles.csv`: one deduplicated row per story with
+`published_at`/`fetched_at`, the source it came from, and the stocks it was
+linked to (`symbols`, `stock_ids`, `mapping_method`, `relevance`). The stock
+list is `data/stocks.csv`; if that file doesn't exist yet the job falls back to
+the bundled seed list in `backend/services/news/default_stocks.csv`. No API keys
+are needed — reruns merge into the existing CSV instead of duplicating rows.
+
+### 3. Frontend
 
 ```bash
 cd frontend
@@ -126,7 +155,7 @@ the SQL editor, fill `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` in
 |---|---|---|
 | 1 | Repo, pipeline foundation, CSV-first app shell | ✅ this release |
 | 2 | Scheduled OHLCV refresh (GitHub Actions), freshness checks | ⏭ next |
-| 3 | News ingestion worker (Oracle Cloud) + checkpoints | planned |
+| 3 | News ingestion worker (Oracle Cloud) + checkpoints | 🚧 keyless ingestion lives in `jobs.update_news`; scheduler/checkpoints next |
 | 4 | AI classification/summaries + news UI | planned (UI stubbed) |
 | 5 | Digests & notifications | planned |
 | 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
