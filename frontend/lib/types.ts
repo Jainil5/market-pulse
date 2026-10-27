@@ -10,15 +10,12 @@ export interface Stock {
 }
 
 export interface Candle {
-  stock_id: number;
   trading_date: string;
   open: number;
   high: number;
   low: number;
   close: number;
-  adjusted_close: number | null;
   volume: number;
-  source: string;
 }
 
 export interface Mover {
@@ -28,6 +25,7 @@ export interface Mover {
   dayChangePct: number | null;
   weekChangePct: number | null;
   volume: number;
+  lastDate: string | null;
 }
 
 export interface NewsArticle {
@@ -41,3 +39,5 @@ export interface NewsArticle {
   event_type: string | null;
   importance: number | null;
 }
+
+// News types go live with the Phase 3 ingestion pipeline.

@@ -7,8 +7,8 @@ import {
 } from "@/components/ui/card";
 
 /**
- * Shown when Supabase isn't configured or the tables are missing —
- * tells the operator exactly what to do instead of rendering a blank page.
+ * Shown when the pipeline CSVs are missing — tells the operator exactly what
+ * to do instead of rendering a blank page.
  */
 export function SetupNotice({ reason }: { reason: string }) {
   return (
@@ -18,18 +18,18 @@ export function SetupNotice({ reason }: { reason: string }) {
         <CardDescription>{reason}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-2 text-sm text-muted-foreground">
-        <p className="font-medium text-foreground">To see market data:</p>
+        <p className="font-medium text-foreground">To populate the local CSV store:</p>
         <ol className="list-decimal space-y-1 pl-5">
           <li>
-            Apply <code>supabase/migrations/*.sql</code> in the Supabase SQL editor (see{" "}
-            <code>supabase/README.md</code>).
+            Run the pipeline:{" "}
+            <code>cd backend && python -m jobs.update_market_data</code>
           </li>
           <li>
-            Run the pipeline: <code>cd backend && python -m jobs.update_market_data --sync</code>
+            Output lands in <code>data/stocks.csv</code> and <code>data/prices/*.csv</code>.
           </li>
           <li>
-            Set <code>NEXT_PUBLIC_SUPABASE_URL</code> and{" "}
-            <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> in <code>frontend/.env.local</code>.
+            CSVs elsewhere? Set <code>MARKETPULSE_DATA_DIR</code> in{" "}
+            <code>frontend/.env.local</code>.
           </li>
         </ol>
       </CardContent>
