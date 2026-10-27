@@ -221,6 +221,31 @@ def test_strip_company_suffix():
     assert strip_company_suffix("State Bank of India") == "State Bank of India"
 
 
+def test_exchange_filing_is_mapped_by_the_name_the_exchange_named():
+    filing = {
+        "provider": "bse_corporate",
+        "title": "Board approves merger",
+        "url": "https://www.bseindia.com/x/1.pdf",
+        "hint_company": "Reliance Industries Limited",
+    }
+    mapping = map_to_stocks(filing, RECORDS)
+    assert mapping["mapping_method"] == "exchange_filing"
+    assert mapping["relevance"] == 1.0
+    assert mapping["symbols"] == "RELIANCE"
+
+
+def test_filing_for_a_company_we_do_not_track_stays_unresolved():
+    filing = {
+        "provider": "bse_corporate",
+        "title": "New product launch",
+        "url": "https://www.bseindia.com/x/2.pdf",
+        "hint_company": "Emami Ltd",
+    }
+    mapping = map_to_stocks(filing, RECORDS)
+    assert mapping["mapping_method"] == "unresolved"
+    assert mapping["symbols"] == ""
+
+
 # ---------------------------------------------------------------------------
 # Providers
 # ---------------------------------------------------------------------------
@@ -531,6 +556,83 @@ def test_update_news_drops_articles_outside_the_window(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Market-wide source (BSE disclosures)
+# ---------------------------------------------------------------------------
+def filing(company: str, title: str, url: str, hours_ago: float = 2) -> dict:
+    """One market-scope raw row: the exchange named the filer, no ticker hint."""
+    return {
+        "provider": "bse_corporate",
+        "title": title,
+        "url": url,
+        "publisher": "BSE India",
+        "published_at": NOW - timedelta(hours=hours_ago),
+        "excerpt": "Corporate Governance > Meeting",
+        "external_id": url.rsplit("/", 1)[-1],
+        "hint_company": company,
+    }
+
+
+def market_source(monkeypatch, raws, calls):
+    def bse(stocks, *, limit, hours):
+        calls.append(len(stocks))
+        return raws
+
+    monkeypatch.setitem(providers.PROVIDERS, "bse_corporate", bse)
+    monkeypatch.setattr(fetch_news, "with_retries", lambda fn, **kwargs: fn())
+
+
+def test_market_scope_source_pulls_once_for_the_whole_list(tmp_path, monkeypatch):
+    calls: list[int] = []
+    raws = [
+        filing("Reliance Industries Ltd", "Board approves buyback", "https://bse.test/1.pdf"),
+        filing("Persistent Tools Ltd", "Order entry", "https://bse.test/2.pdf"),
+    ]
+    market_source(monkeypatch, raws, calls)
+    summary = run_job(RECORDS, ["bse_corporate"], tmp_path / "articles.csv")
+
+    assert calls == [3]  # one pull covering every stock, not one per ticker
+    assert summary["fetched"] == 2
+    assert summary["unmapped"] == 1  # Persistent Tools is not on our list
+    assert summary["new"] == 1
+
+    stored = pd.read_csv(tmp_path / "articles.csv")
+    assert stored.iloc[0]["mapping_method"] == "exchange_filing"
+    assert stored.iloc[0]["symbols"] == "RELIANCE"
+    assert stored.iloc[0]["source_id"] == "bse_corporate"
+
+
+def test_market_scope_source_keeps_cross_mentions(tmp_path, monkeypatch):
+    calls: list[int] = []
+    raws = [
+        filing(
+            "Reliance Industries Ltd",
+            "Reliance and Tata Consultancy Services bid for the same asset",
+            "https://bse.test/3.pdf",
+        )
+    ]
+    market_source(monkeypatch, raws, calls)
+    run_job(RECORDS, ["bse_corporate"], tmp_path / "articles.csv")
+
+    stored = pd.read_csv(tmp_path / "articles.csv")
+    assert set(stored.iloc[0]["symbols"].split("|")) == {"RELIANCE", "TCS"}
+    assert stored.iloc[0]["mapping_method"] == "exchange_filing"  # filer beats the mention
+
+
+def test_market_scope_failure_is_recorded_without_stopping_the_run(
+    tmp_path, fake_providers, monkeypatch
+):
+    def broken(stocks, *, limit, hours):
+        raise RuntimeError("BSE returned HTTP 403")
+
+    monkeypatch.setitem(providers.PROVIDERS, "bse_corporate", broken)
+    monkeypatch.setattr(fetch_news, "with_retries", lambda fn, **kwargs: fn())
+    summary = run_job(RECORDS, ["bse_corporate", "fake_google"], tmp_path / "articles.csv")
+
+    assert summary["failed"] == ["market:bse_corporate"]
+    assert summary["new"] == 1  # the per-stock source still ran
+
+
+# ---------------------------------------------------------------------------
 # Live smoke tests (deselected in CI via -m "not external")
 # ---------------------------------------------------------------------------
 @pytest.mark.external
@@ -543,3 +645,13 @@ def test_live_google_news_fetch():
 def test_live_yfinance_news_fetch():
     found = providers.fetch_yfinance(RECORDS[0], limit=3, hours=168)
     assert all(article["title"] and article["url"] for article in found)
+
+
+@pytest.mark.external
+def test_live_bse_announcements_fetch():
+    """Needs the [news] extra and a non-datacenter IP (BSE's edge blocks cloud egress)."""
+    pytest.importorskip("scrapling.fetchers", reason="pip install -e '.[news]'")
+    from services.news import bse_corporate
+
+    found = bse_corporate.fetch_bse_announcements(RECORDS, limit=20, hours=48)
+    assert all(article["title"] and article["url"].startswith("http") for article in found)

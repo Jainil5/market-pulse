@@ -5,6 +5,10 @@ The stock universe is the pipeline's main CSV (``data/stocks.csv``, written by
 ``default_stocks.csv`` keeps the job runnable so news can be fetched before the
 first market-data backfill.
 
+Sources come from ``services.news.providers``: per-stock queries (Google News
+RSS, yfinance, GDELT) and market-wide pulls (BSE corporate announcements, which
+need one request for every company and are then filtered to our stock list).
+
 Output is one deduplicated, append-mostly CSV — ``data/news/articles.csv`` —
 which keeps the repo's CSV-first contract (same idea as ``data/prices/``) and
 mirrors the column names in ``supabase/migrations/002_news.sql`` for the later
@@ -27,13 +31,14 @@ from config import (
     DEFAULT_STOCKS_FILE,
     NEWS_FILE,
     NEWS_LOOKBACK_HOURS,
+    NEWS_MARKET_LIMIT,
     NEWS_MAX_AGE_DAYS,
     NEWS_MAX_PER_QUERY,
     NEWS_REQUEST_INTERVAL,
     STOCKS_FILE,
 )
 from services.market_data.fetch_prices import with_retries
-from services.news.providers import resolve_providers, strip_company_suffix, to_utc
+from services.news.providers import resolve_providers, split_scope, strip_company_suffix, to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +69,8 @@ RELEVANCE_EXACT = 1.0
 RELEVANCE_HEADLINE = 0.7
 RELEVANCE_QUERY = 0.6
 RELEVANCE_MENTION = 0.5
+# An exchange disclosure is stated by the exchange about the company it names.
+RELEVANCE_FILING = 1.0
 # Quote/price pages show up in news search results but carry no story.
 BOILERPLATE_TITLE = re.compile(
     r"\b(share price|stock price|market cap|live chart|stock chart|price chart|today's quote)\b",
@@ -204,10 +211,17 @@ def matched_stocks(text: str, records: list[dict]) -> list[dict]:
     return hits
 
 
+def normalize_company(name: object) -> str:
+    """Company name in a form two exchanges' spellings can be compared on."""
+    folded = strip_company_suffix(str(name or "")).casefold()
+    return re.sub(r"[^a-z0-9]+", " ", folded).strip()
+
+
 def map_to_stocks(raw: dict, records: list[dict]) -> dict:
     """Link an article to stocks with a method and confidence score.
 
     - ``exact_symbol``: the provider keyed the story to our ticker (yfinance).
+    - ``exchange_filing``: the exchange itself named the company (BSE disclosure).
     - ``name_alias``: company-name/symbol text match, or the query that found it.
     - ``unresolved``: nothing matched — kept for a later AI/manual pass.
     """
@@ -230,6 +244,21 @@ def map_to_stocks(raw: dict, records: list[dict]) -> dict:
         else:
             method = "name_alias"
             relevance = RELEVANCE_HEADLINE if hint in mentioned else RELEVANCE_QUERY
+    else:
+        # Market-wide sources carry the filer's own name instead of our symbol.
+        wanted = normalize_company(raw.get("hint_company"))
+        filed = next(
+            (
+                record
+                for record in records
+                if wanted and normalize_company(record["company_name"]) == wanted
+            ),
+            None,
+        )
+        if filed is not None:
+            linked.append(filed)
+            seen.add(filed["symbol"])
+            method, relevance = "exchange_filing", RELEVANCE_FILING
 
     for symbol, record in mentioned.items():
         if symbol in seen:
@@ -391,6 +420,7 @@ def update_news(
     sources: list[str] | None = None,
     hours: int = NEWS_LOOKBACK_HOURS,
     max_per_query: int = NEWS_MAX_PER_QUERY,
+    market_limit: int = NEWS_MARKET_LIMIT,
     stocks_file: Path = STOCKS_FILE,
     news_file: Path = NEWS_FILE,
     max_age_days: int = NEWS_MAX_AGE_DAYS,
@@ -406,13 +436,31 @@ def update_news(
         logger.warning("Empty stock list — nothing to fetch")
         return {"stocks": 0, "fetched": 0, "new": 0, "duplicates": 0, "failed": []}
 
+    market_names, stock_names = split_scope(list(providers))
     raws: list[dict] = []
     failed: list[str] = []
+
+    # Market-wide sources (BSE disclosures) cover every company in one pull.
+    for name in market_names:
+        try:
+            found = with_retries(
+                lambda f=providers[name]: f(records, limit=market_limit, hours=hours)
+            )
+        except Exception as error:  # noqa: BLE001 - one bad source must not stop the run
+            failed.append(f"market:{name}")
+            logger.error("Market-wide news fetch failed via %s: %s", name, error)
+            continue
+        for raw in found:
+            raw.setdefault("provider", name)
+            raws.append(raw)
+        if request_interval:
+            time.sleep(request_interval)
+
     for record in records:
-        for name, fetch in providers.items():
+        for name in stock_names:
             try:
                 found = with_retries(
-                    lambda f=fetch, r=record: f(r, limit=max_per_query, hours=hours)
+                    lambda f=providers[name], r=record: f(r, limit=max_per_query, hours=hours)
                 )
             except Exception as error:  # noqa: BLE001 - one bad source must not stop the run
                 failed.append(f"{record['symbol']}:{name}")
@@ -429,14 +477,20 @@ def update_news(
     cutoff = now - timedelta(hours=hours)
     rows: list[dict] = []
     stale = 0
+    unmapped = 0
     for raw in raws:
         published = to_utc(raw.get("published_at"))
         if published is not None and published < cutoff:
             stale += 1
             continue
         article = normalize_article(raw, records, now)
-        if article is not None:
-            rows.append(article)
+        if article is None:
+            continue
+        if not article["symbols"] and article["source_id"] in market_names:
+            # A filing about a company outside our universe: not this app's story.
+            unmapped += 1
+            continue
+        rows.append(article)
 
     merged, stats = merge_articles(read_articles(news_file), rows, max_age_days, now)
     write_articles(merged, news_file)
@@ -446,19 +500,22 @@ def update_news(
         "sources": list(providers),
         "fetched": len(raws),
         "stale": stale,
-        "unusable": len(raws) - stale - len(rows),
+        "unmapped": unmapped,
+        "unusable": len(raws) - stale - unmapped - len(rows),
         "failed": failed,
         **stats,
         "news_file": str(news_file),
     }
     logger.info(
-        "News ingestion: %s articles for %s stocks (%s new, %s seen, %s cross-source, "
-        "%s expired, %s failed) -> %s",
+        "News ingestion: %s articles for %s stocks (%s fetched, %s new, %s seen, "
+        "%s cross-source, %s unmapped, %s expired, %s failed) -> %s",
         summary["total"],
         summary["stocks"],
+        summary["fetched"],
         summary["new"],
         summary["duplicates"],
         summary["cross_source"],
+        unmapped,
         summary["expired"],
         len(failed),
         news_file,

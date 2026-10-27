@@ -19,6 +19,10 @@ platforms rather than competing with them.
 - News ingestion for every stock in the list from keyless open sources
   (Google News RSS, yfinance headlines, opt-in GDELT) with normalization,
   dedup, and symbol/company-name stock mapping into `data/news/articles.csv`.
+- BSE corporate announcements as a market-wide source: one scrape of
+  `bseindia.com/corporateannouncement/` (Scrapling headless browser) captures
+  *every* disclosure filed that day, then keeps the rows that map to our stock
+  list (`mapping_method=exchange_filing`, relevance 1.0).
 - Everything runs on the local CSV store in `data/` — no database required
   to use the app today.
 - Next.js 16 dashboard reading the CSVs directly: top movers, searchable
@@ -43,7 +47,7 @@ platforms rather than competing with them.
 
 ```
 NSE / market data providers (yfinance)
-Google News RSS / yfinance / GDELT (news)
+Google News RSS / yfinance / GDELT / BSE disclosures (news)
         |
         v
 backend/ (Python jobs)          data/ (CSV store)         frontend/ (Next.js)
@@ -68,7 +72,8 @@ that day.
 backend/           Python 3.11 pipeline (jobs/scripts, no HTTP API)
   jobs/            entrypoints (update_market_data, update_news)
   services/        market_data: fetch_stocks, fetch_prices, validate
-                   news: providers (google_news/yfinance/gdelt), fetch_news
+                   news: providers (google_news/yfinance/gdelt/bse_corporate),
+                   bse_corporate scraper, fetch_news
   db/              Supabase client + CSV->Supabase sync
   tests/           pytest suite (network mocked)
 frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts
@@ -117,6 +122,39 @@ linked to (`symbols`, `stock_ids`, `mapping_method`, `relevance`). The stock
 list is `data/stocks.csv`; if that file doesn't exist yet the job falls back to
 the bundled seed list in `backend/services/news/default_stocks.csv`. No API keys
 are needed — reruns merge into the existing CSV instead of duplicating rows.
+
+#### BSE corporate announcements (optional extra)
+
+The per-stock sources above only see what a search engine happened to index.
+BSE's disclosure grid is the primary record: every board meeting, result, order,
+pledge, and resignation appears there, so one pull covers *every* update for
+every stock rather than one query per ticker.
+
+```bash
+cd backend
+pip install -e ".[news]" && scrapling install   # headless Chromium transport
+
+# One market-wide pull, keep the disclosures that map to our stock list
+python -m jobs.update_news --sources bse_corporate --market-limit 300
+
+# Combined pass: filings for everything + press coverage per ticker
+python -m jobs.update_news --sources bse_corporate,google_news,yfinance
+```
+
+Row fields (BSE code, company, description, category, dissemination date, PDF
+link) are matched by header label and by an alias table, so BSE renaming a
+column doesn't break the job. Disclosure timestamps are read as IST and stored
+in UTC. A disclosure is linked with `mapping_method=exchange_filing` because the
+exchange itself named the company; filings for companies outside the stock list
+are dropped and counted as `unmapped`.
+
+> **Needs a non-datacenter IP.** `bseindia.com` sits behind Akamai and answers
+> `403 Access Denied` to cloud/datacenter exit IPs before any page renders — a
+> stealth browser doesn't change that, it is the source IP's reputation. Run the
+> job from a residential connection (an India-based one is closest to the
+> content), and expect a clear `market:bse_corporate` entry in the job's failure
+> list when the IP is blocked. The rest of the sources still run normally, and
+> `BSE_ANNOUNCEMENTS_URL`/`BSE_FETCH_TIMEOUT_MS` can be overridden in `.env`.
 
 ### 3. Frontend
 

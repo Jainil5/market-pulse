@@ -65,6 +65,18 @@ NEWS_REQUEST_INTERVAL = float(os.getenv("NEWS_REQUEST_INTERVAL", "0.5"))
 NEWS_MAX_AGE_DAYS = int(os.getenv("NEWS_MAX_AGE_DAYS", "30"))
 
 # ---------------------------------------------------------------------------
+# BSE corporate announcements (scraped with Scrapling's stealth browser)
+# ---------------------------------------------------------------------------
+# Page (or JSON resource) the disclosure rows are read from.
+BSE_ANNOUNCEMENTS_URL = os.getenv(
+    "BSE_ANNOUNCEMENTS_URL", "https://www.bseindia.com/corporateannouncement/"
+)
+# Browser navigation timeout in milliseconds.
+BSE_FETCH_TIMEOUT_MS = int(os.getenv("BSE_FETCH_TIMEOUT_MS", "45000"))
+# Rows pulled per run from market-wide sources (one pull covers every company).
+NEWS_MARKET_LIMIT = int(os.getenv("NEWS_MARKET_LIMIT", "200"))
+
+# ---------------------------------------------------------------------------
 # Supabase (optional — sync is skipped when unset)
 # ---------------------------------------------------------------------------
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")

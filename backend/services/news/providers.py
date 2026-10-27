@@ -1,18 +1,25 @@
-"""Keyless news providers for MarketPulse news ingestion.
+"""News providers for MarketPulse news ingestion.
 
-Three open sources, none of which needs an API key:
+Open sources, none of which needs an API key:
 
-- ``yfinance``    per-ticker headlines from Yahoo Finance (already a backend dep).
-- ``google_news`` Google News RSS search, scoped to Indian English results.
-- ``gdelt``       GDELT DOC 2.0, an open-data index of global news.
+- ``google_news``  Google News RSS search, scoped to Indian English results.
+- ``yfinance``     per-ticker headlines from Yahoo Finance (already a backend dep).
+- ``gdelt``        GDELT DOC 2.0, an open-data index of global news.
+- ``bse_corporate`` BSE India corporate announcements, scraped with Scrapling
+  (see ``services/news/bse_corporate.py``; optional ``[news]`` extra).
 
 Every provider returns the same raw shape so ``fetch_news`` can normalize,
 deduplicate, and map articles to stocks without caring where they came from::
 
     {"provider", "title", "url", "publisher", "published_at", "excerpt", "external_id"}
 
-Registry contract: ``fn(stock: dict, *, limit: int, hours: int) -> list[dict]``
-where ``stock`` is a record from ``fetch_news.load_stock_list``.
+Two registry contracts, distinguished by scope:
+
+- stock scope: ``fn(stock: dict, *, limit: int, hours: int) -> list[dict]`` — one
+  query per stock, with the record from ``fetch_news.load_stock_list``.
+- market scope: ``fn(stocks: list[dict], *, limit: int, hours: int) -> list[dict]``
+  — one pull that already covers the whole market (BSE disclosures), so the job
+  does not loop over tickers. ``is_market_scope()`` tells them apart.
 """
 from __future__ import annotations
 
@@ -297,11 +304,26 @@ def parse_gdelt(payload: str, limit: int) -> list[dict]:
     return raws
 
 
+def fetch_bse_corporate(stocks: list[dict], *, limit: int, hours: int) -> list[dict]:
+    """Market-scope adapter for the BSE scraper.
+
+    Imported lazily on purpose: ``bse_corporate`` reads ``parse_timestamp`` from
+    this module, so a top-level import would be circular, and its Scrapling
+    dependency is an optional extra that must stay out of the base install.
+    """
+    from services.news.bse_corporate import fetch_bse_announcements
+
+    return fetch_bse_announcements(stocks, limit=limit, hours=hours)
+
+
 PROVIDERS = {
     "yfinance": fetch_yfinance,
     "google_news": fetch_google_news,
     "gdelt": fetch_gdelt,
+    "bse_corporate": fetch_bse_corporate,
 }
+# Sources that already return the whole market in one pull (see split_scope).
+MARKET_SCOPE = frozenset({"bse_corporate"})
 # Google News RSS first: it is the most reliable keyless source. yfinance news is
 # region-dependent (Yahoo serves an empty list from some IPs), and keyless GDELT
 # throttles hard, so it stays opt-in via --sources.
@@ -315,3 +337,14 @@ def resolve_providers(names: list[str] | tuple[str, ...] | None = None) -> dict:
     if unknown:
         raise ValueError(f"Unknown news source(s) {unknown}. Options: {sorted(PROVIDERS)}")
     return {name: PROVIDERS[name] for name in selected}
+
+
+def is_market_scope(name: str) -> bool:
+    """True when a source pulls the whole market in one call instead of per stock."""
+    return name in MARKET_SCOPE
+
+
+def split_scope(names: list[str] | tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """Split selected sources into (market-scope, stock-scope) call order."""
+    market = [name for name in names if is_market_scope(name)]
+    return market, [name for name in names if name not in market]

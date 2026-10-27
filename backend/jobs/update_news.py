@@ -1,4 +1,4 @@
-"""News job: fetch open-source headlines for the stock list into data/news/.
+"""News job: fetch open-source headlines and BSE disclosures into data/news/.
 
 Usage (from the backend/ directory, with the venv active):
 
@@ -6,6 +6,10 @@ Usage (from the backend/ directory, with the venv active):
     python -m jobs.update_news --limit 10             # first 10 stocks only
     python -m jobs.update_news --symbols RELIANCE,TCS # specific tickers
     python -m jobs.update_news --sources yfinance,google_news,gdelt --hours 48
+
+    # BSE corporate announcements for every stock (one pull, needs the [news]
+    # extra and an IP BSE's Akamai edge does not block — see services/news/bse_corporate)
+    python -m jobs.update_news --sources bse_corporate --market-limit 300
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ from config import (
     DEFAULT_STOCKS_FILE,
     NEWS_FILE,
     NEWS_LOOKBACK_HOURS,
+    NEWS_MARKET_LIMIT,
     NEWS_MAX_AGE_DAYS,
     NEWS_MAX_PER_QUERY,
     NEWS_REQUEST_INTERVAL,
@@ -46,6 +51,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--max-per-stock", type=int, default=NEWS_MAX_PER_QUERY, help="Article cap per source"
+    )
+    parser.add_argument(
+        "--market-limit",
+        type=int,
+        default=NEWS_MARKET_LIMIT,
+        help="Rows pulled per run from market-wide sources such as BSE disclosures",
     )
     parser.add_argument(
         "--stocks-file", default=str(STOCKS_FILE), help="Stock list CSV (default: data/stocks.csv)"
@@ -86,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         sources=sources,
         hours=args.hours,
         max_per_query=args.max_per_stock,
+        market_limit=args.market_limit,
         news_file=args.news_file,
         max_age_days=NEWS_MAX_AGE_DAYS,
         request_interval=NEWS_REQUEST_INTERVAL,
