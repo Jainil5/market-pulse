@@ -43,7 +43,7 @@ market-pulse/
 ├── frontend/                # Next.js App Router + TS + Tailwind + shadcn/ui + Recharts
 │   ├── app/                 # dashboard / stocks/[symbol] / watchlist / news
 │   ├── components/
-│   └── lib/supabase.ts      # anon-key browser client (RLS-enforced)
+│   └── lib/csv-store.ts     # reads the pipeline's CSVs from data/ (see §10)
 ├── supabase/
 │   ├── migrations/          # 001_stocks_ohlcv.sql, 002_news.sql, 003_user_tables_rls.sql
 │   └── README.md            # how to apply migrations in SQL editor
@@ -105,6 +105,9 @@ Plain SQL (copy-paste into SQL editor; no CLI dependency), matching the product 
 
 ## 6. Frontend
 
+> **Amended 2026-10-27** — see §10. The frontend reads the local CSV store
+> instead of Supabase; auth-backed watchlists are deferred.
+
 - `create-next-app` (App Router, TypeScript, Tailwind, ESLint), shadcn/ui, Recharts, `@supabase/supabase-js`.
 - Screens: market dashboard (top movers, index snapshot placeholders), stock detail (`/stocks/[symbol]`: Recharts price chart + news placeholder), watchlist, news feed. Supabase email auth (login page) and a nav shell with dark mode.
 - Data access: browser client with anon key only; all user-specific reads/writes enforced by RLS.
@@ -125,3 +128,36 @@ Plain SQL (copy-paste into SQL editor; no CLI dependency), matching the product 
 ## 9. Out of Scope (this pass)
 
 News ingestion worker, AI classification/summarization, digests/notifications, prediction engine, Oracle deployment scripts, Vercel deployment config.
+
+## 10. Amendment — CSV-First Pivot (2026-10-27)
+
+Approved change: the running app no longer depends on Supabase. The pipeline
+already wrote CSVs to `data/`, so the frontend now reads those files directly
+and the database becomes a later-phase store of record.
+
+| Area | Before | After |
+|---|---|---|
+| Frontend data source | `lib/queries.ts` over `@supabase/supabase-js` (anon key + RLS) | `lib/csv-store.ts` over the pipeline's CSVs in `data/` |
+| Watchlist | Supabase Auth + `watchlists` tables | `localStorage` per browser; `/login` removed, nav is Dashboard / Stocks / News / Watchlist |
+| News screens | Query `news_articles` | Explicit "not ingested yet" empty state (Phase 3) |
+| Required env vars | `NEXT_PUBLIC_SUPABASE_*` | None (`MARKETPULSE_DATA_DIR` optional) |
+| Backend | Unchanged | Unchanged — `db/` sync and `supabase/migrations/` stay in the repo, dormant |
+
+`csv-store.ts` contract:
+
+- Resolves `data/stocks.csv` and `data/prices/*.csv`; a missing stock master
+  makes `getDataStatus()` return `{ ok: false, reason }`, and every page
+  renders `SetupNotice` with the exact pipeline command to run.
+- Price files are discovered by directory listing and matched on the
+  `{stock_id}_{name}.csv` filename prefix, then validated against the stock
+  master — no path is ever built from user input.
+- Parses with `csv-parse`, caching per-file results keyed on mtime so 200
+  files aren't re-parsed on every request.
+- Movers are computed in JS from each active stock's last ~6 sessions.
+
+Data pages are blocking routes (`export const instant = false`) under Next 16
+`cacheComponents`, so CSV edits appear on the next request. Restoring Supabase
+is a future swap of `csv-store.ts` for a query module plus a `--sync` run; the
+schema, RLS policies, and migration files are unchanged and still apply. All
+30 backend tests, `ruff`, `eslint`, and `next build` remain green, and neither
+CI job needs secrets.

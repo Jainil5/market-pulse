@@ -16,18 +16,22 @@ platforms rather than competing with them.
 - Python data pipeline: NSE Nifty 200 stock master (CSV download) + daily
   OHLCV via Yahoo Finance with incremental updates, IST-date dedup,
   validation, and retry/backoff.
-- Optional one-command sync of CSVs into Supabase (`--sync`).
-- Ready-to-apply Supabase migrations: stocks, OHLCV, news, analyses,
-  watchlists, preferences, notification queue — with RLS.
-- Next.js 16 dashboard: top movers, searchable stock directory, stock detail
-  with Recharts price history, news feed, private watchlists with Supabase
-  Auth (email/password).
+- Everything runs on the local CSV store in `data/` — no database required
+  to use the app today.
+- Next.js 16 dashboard reading the CSVs directly: top movers, searchable
+  stock directory, stock detail with Recharts price history, and a
+  browser-local watchlist (localStorage).
+- News feed UI in place, empty until the ingestion pipeline (Phase 3).
+- Supabase migrations for the later database phase are ready in
+  `supabase/` (stocks, OHLCV, news, watchlists, notifications, RLS) —
+  applied whenever you decide to move off CSVs.
 
 **Next phases** (see [roadmap](#roadmap))
 
 - News ingestion worker with normalization, dedup, and stock mapping.
 - AI event classification, sentiment, and summaries with provenance.
 - Personalized end-of-day digests and alert delivery.
+- Supabase migration from the CSV store (schema + `--sync` already built).
 - Probability forecasts — experimental until robustly validated.
 
 ## Architecture
@@ -36,22 +40,21 @@ platforms rather than competing with them.
 NSE / market data providers (yfinance)
         |
         v
-backend/ (Python jobs)                frontend/ (Next.js)
-fetch -> validate -> local CSVs       dashboard / stocks / news / watchlist
-        |                                     |
-        |  --sync (optional, once tables     |  anon key + RLS
-        v  exist)                             v
-        +------------------> Supabase <-------------------+
-                             auth · stocks · ohlcv ·
-                             news · watchlists · jobs
+backend/ (Python jobs)          data/ (CSV store)         frontend/ (Next.js)
+fetch -> validate ----------->  stocks.csv                reads CSVs directly
+                                prices/{id}_{name}.csv --> dashboard / stocks /
+                                                            detail / news / watchlist
 ```
+
+The app is intentionally CSV-first: the pipeline owns ingestion and
+normalization, the frontend owns presentation, and `data/` is the contract
+between them. Supabase becomes the store of record in a later phase —
+`backend/db/` sync and `supabase/migrations/` are already in the repo for
+that day.
 
 - **GitHub Actions** run CI today; scheduled OHLCV refresh jobs come with
   Phase 2 hardening. The long-running news worker lands on Oracle Cloud Free
   Tier in Phase 3.
-- **Supabase** is the single source of truth for the app. Public market data
-  is world-readable; user data is protected by Row Level Security. The
-  service-role key is only ever used server-side (backend jobs).
 
 ## Repository layout
 
@@ -69,7 +72,7 @@ data/              gitignored local CSV store (stocks.csv, prices/)
 
 ## Quickstart
 
-### 1. Market data pipeline (works with zero Supabase setup)
+### 1. Market data pipeline
 
 ```bash
 cd backend
@@ -86,26 +89,24 @@ python -m jobs.update_market_data
 Data lands in `data/stocks.csv` and `data/prices/*.csv`. Reruns are
 incremental and idempotent. Run tests with `pytest -q -m "not external"`.
 
-### 2. Supabase (create the tables)
-
-1. Create a project at [supabase.com](https://supabase.com).
-2. Apply `supabase/migrations/001_…sql`, `002_…sql`, `003_…sql` in order via
-   the SQL editor (details in [`supabase/README.md`](supabase/README.md)).
-3. Push market data: `cp .env.example .env`, fill in
-   `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, then
-   `python -m jobs.update_market_data --sync`.
-
-### 3. Frontend
+### 2. Frontend
 
 ```bash
 cd frontend
 npm install
-cp .env.example .env.local   # paste project URL + anon key from Supabase
 npm run dev
 ```
 
-Without env vars every page renders an on-screen setup guide instead of
-crashing — useful before step 2 is done.
+That's it — the app reads `data/` directly, no env vars or database needed.
+If the CSVs are missing or live elsewhere, pages show setup guidance (see
+`frontend/.env.example` for `MARKETPULSE_DATA_DIR`).
+
+### Later: Supabase
+
+When you're ready to move off CSVs: apply `supabase/migrations/001–003` in
+the SQL editor, fill `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` in
+`backend/.env`, and rerun the pipeline with `--sync`
+(details in [`supabase/README.md`](supabase/README.md)).
 
 ## Configuration & secrets
 
@@ -123,12 +124,13 @@ crashing — useful before step 2 is done.
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| 1 | Repo, pipeline foundation, migrations, app shell | ✅ this release |
+| 1 | Repo, pipeline foundation, CSV-first app shell | ✅ this release |
 | 2 | Scheduled OHLCV refresh (GitHub Actions), freshness checks | ⏭ next |
 | 3 | News ingestion worker (Oracle Cloud) + checkpoints | planned |
 | 4 | AI classification/summaries + news UI | planned (UI stubbed) |
-| 5 | Digests & notifications (queue in `notification_jobs`) | planned (schema ready) |
-| 6 | Prediction research (walk-forward eval, calibration) | gated on data quality |
+| 5 | Digests & notifications | planned |
+| 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
+| 7 | Prediction research (walk-forward eval, calibration) | gated on data quality |
 
 Full product spec and design decisions:
 [`docs/superpowers/specs/`](docs/superpowers/specs/).

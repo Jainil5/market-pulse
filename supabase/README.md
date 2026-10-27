@@ -1,9 +1,14 @@
 # Supabase setup
 
-MarketPulse uses Supabase as the primary database and auth provider.
-The tables are created manually by applying the SQL migrations below —
-either paste each file into the **Supabase SQL editor**, or use the
-Supabase CLI (`supabase db push`) if you prefer.
+> **Status: deferred.** The app currently runs on the local CSV store in
+> `data/` and needs none of this. These migrations are ready for the phase
+> where Supabase becomes the store of record (swap `frontend/lib/csv-store.ts`
+> for a Supabase query module and run the pipeline with `--sync`).
+
+Supabase is the intended database and auth provider for that phase. The tables
+are created manually by applying the SQL migrations below — either paste each
+file into the **Supabase SQL editor**, or use the Supabase CLI
+(`supabase db push`) if you prefer.
 
 ## Apply order
 
