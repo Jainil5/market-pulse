@@ -1,36 +1,78 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Market Intelligence — frontend
 
-## Getting Started
+Next.js 16 (App Router, Turbopack) UI for the Market Intelligence pipeline.
+It reads the CSV store in `../data` on the server and layers NSE intelligence
+around TradingView's own widgets. See the [repo README](../README.md) for the
+pipeline and roadmap.
 
-First, run the development server:
+## Run it
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev        # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+No env vars are required: `lib/csv-store.ts` defaults `MARKETPULSE_DATA_DIR`
+to `../data`. If the CSVs are missing, pages render the setup notice instead of
+crashing. Optional settings live in `.env.example` → copy to `.env.local`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Build and check:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm run lint
+npx tsc --noEmit
+npm run build && npm start
+```
 
-## Learn More
+## Structure
 
-To learn more about Next.js, take a look at the following resources:
+```
+app/
+  layout.tsx           dark TradingView theme + AppShell
+  globals.css          palette tokens (#131722 / #1e222d / #2962ff / #26a69a / #ef5350)
+                       and .panel / .mi-table / .mi-label utilities
+  page.tsx             market overview (breadth, sector heat, movers, news, tape)
+  stocks/              directory board + [symbol] detail page
+  watchlist/           browser-local watchlists
+  portfolio/           holdings book, P&L, allocation
+  news/                news dashboard with filters
+  alerts/              alert creation + evaluated status board
+  research/            AI research chat
+  api/research/        grounding + LLM call + local digest fallback
+  api/symbols/         symbol lookup for the nav search
+components/
+  shell/               nav rail, top bar, index strip, symbol search
+  trading-view.tsx     embed-widget wrappers (chart, gauge, symbol info, tape,
+                       events, mini strip) + inline fallbacks
+  *-board.tsx          feature boards (stock, news, watchlist, portfolio,
+                       alert-center, research-chat)
+  ui/, ui-kit.tsx      shadcn primitives + Panel/StatTile/Sparkline/SymbolChip/Pill
+                       building blocks (setup-notice.tsx has SetupNotice/EmptyState)
+lib/
+  csv-store.ts         mtime-cached CSV reader (the only data access layer)
+  market.ts            pure aggregations: sector stats, breadth, spikes, digest
+  alerts.ts            rule model + evaluateAlerts() against the snapshot
+  portfolio.ts         position valuation helpers
+  tradingview.ts       NSE: symbol prefixes, deep links, widget script URLs
+  storage.ts           localStorage hook (hydrated gate, quota-safe)
+  browser-store.ts     cross-page writes (add symbol to watchlist, save holding)
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Rules this codebase follows
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- **Next 16 `cacheComponents` + `partialPrefetching` are on.** Any route that
+  reads the CSVs (which changes outside React's knowledge) sets
+  `export const instant = false`, and route handlers `await connection()`.
+- **No clock or RNG in server render paths.** No `Date.now()`, no-arg
+  `new Date()`, `Math.random()`, `crypto.randomUUID()` while rendering on the
+  server. "x minutes ago" and generated ids live in client components
+  (`TimeAgo`, `localId`) so SSR/HTML stay deterministic and hydrate cleanly.
+- Dates in server-rendered HTML use the ISO-string helpers in `lib/format.ts`
+  (`formatDayLabel`, `formatDayShort`) rather than locale formatting, which
+  can differ between Node and the browser.
+- **Charts are TradingView's.** Prefer `components/trading-view.tsx` widgets
+  with `NSE:` symbols; keep the local SVG/Recharts fallbacks so the page is
+  still useful offline or when s3.tradingview.com is blocked.
+- **User data stays in the browser** until the Supabase phase: watchlists,
+  holdings, alert rules and the research thread use the `mi.*.v1` keys in
+  `lib/storage.ts`.

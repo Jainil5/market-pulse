@@ -3,7 +3,7 @@ import { readdir, stat } from "node:fs/promises";
 
 import { parse } from "csv-parse/sync";
 
-import type { Candle, Mover, Stock } from "@/lib/types";
+import type { Candle, NewsArticle, Quote, Stock } from "@/lib/types";
 
 /**
  * Filesystem store for the Python pipeline's CSV output (repo `data/`).
@@ -138,31 +138,94 @@ export async function getCandles(
   return candles.slice(-days);
 }
 
-/** Top movers computed from each active stock's last ~6 sessions. */
-export async function getTopMovers(): Promise<Mover[]> {
+function toQuote(stock: Stock, candles: Candle[]): Quote | null {
+  if (candles.length === 0) return null;
+  const last = candles[candles.length - 1];
+  const prev = candles.length > 1 ? candles[candles.length - 2] : null;
+  const weekAgo = candles.length >= 6 ? candles[candles.length - 6] : null;
+  // 52-week extremes over whatever history the pipeline has stored (up to a year).
+  const window = candles.slice(-250);
+  const recent = candles.slice(-20);
+  const avgVolume20 = recent.length
+    ? recent.reduce((sum, c) => sum + (c.volume || 0), 0) / recent.length
+    : null;
+  return {
+    symbol: stock.symbol,
+    stockId: stock.stock_id,
+    company: stock.company_name,
+    sector: stock.sector,
+    last: last.close,
+    prev: prev ? prev.close : null,
+    dayChangePct: prev ? ((last.close - prev.close) / prev.close) * 100 : null,
+    weekChangePct: weekAgo ? ((last.close - weekAgo.close) / weekAgo.close) * 100 : null,
+    volume: last.volume,
+    avgVolume20,
+    lastDate: last.trading_date,
+    high52w: Math.max(...window.map((c) => c.high)),
+    low52w: Math.min(...window.map((c) => c.low)),
+    series: candles.slice(-120).map((c) => ({ date: c.trading_date, close: c.close })),
+  };
+}
+
+/**
+ * symbol -> latest quote for every stock that has price history.
+ * One pass over the CSVs; the board, watchlist, portfolio and alerts all read it.
+ */
+export async function getQuotes(): Promise<Map<string, Quote>> {
   const stocks = await getStocks();
   const files = await listPriceFiles();
+  const quotes = new Map<string, Quote>();
 
-  const movers: Mover[] = [];
   await Promise.all(
     stocks.map(async (stock) => {
       const filePath = files.get(stock.stock_id);
       if (!filePath) return;
       const candles = await cachedParse(filePath, parseCandles);
-      if (!candles || candles.length === 0) return;
-      const last = candles[candles.length - 1];
-      const prev = candles.length > 1 ? candles[candles.length - 2] : null;
-      const weekAgo = candles.length >= 6 ? candles[candles.length - 6] : null;
-      movers.push({
-        stock,
-        lastClose: last.close,
-        prevClose: prev ? prev.close : null,
-        dayChangePct: prev ? ((last.close - prev.close) / prev.close) * 100 : null,
-        weekChangePct: weekAgo ? ((last.close - weekAgo.close) / weekAgo.close) * 100 : null,
-        volume: last.volume,
-        lastDate: last.trading_date,
-      });
+      if (!candles) return;
+      const quote = toQuote(stock, candles);
+      if (quote) quotes.set(stock.symbol.toUpperCase(), quote);
     }),
   );
-  return movers;
+  return quotes;
+}
+
+export async function getQuote(symbol: string): Promise<Quote | null> {
+  const stock = await getStockBySymbol(symbol);
+  if (!stock) return null;
+  const candles = await getCandles(stock.stock_id, 400);
+  return toQuote(stock, candles);
+}
+
+function parseNews(text: string): NewsArticle[] {
+  const rows = parse(text, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+  return rows
+    .map((r) => ({
+      canonical_hash: r.canonical_hash,
+      title: r.title,
+      source_url: r.source_url,
+      publisher: r.publisher || null,
+      source_id: r.source_id || "unknown",
+      published_at: r.published_at || null,
+      fetched_at: r.fetched_at || null,
+      content_excerpt: r.content_excerpt || null,
+      symbols: (r.symbols ?? "").split("|").map((s) => s.trim()).filter(Boolean),
+      stock_ids: (r.stock_ids ?? "").split("|").map(Number).filter((n) => !Number.isNaN(n)),
+      mapping_method: (r.mapping_method ?? "unresolved") as NewsArticle["mapping_method"],
+      relevance: Number(r.relevance ?? 0),
+      event_type: r.event_type || null,
+      sentiment: r.sentiment || null,
+      importance: r.importance ? Number(r.importance) : null,
+    }))
+    .sort((a, b) => (b.published_at ?? "").localeCompare(a.published_at ?? ""));
+}
+
+/** Latest `data/news/articles.csv` rows (newest first), empty when ingestion hasn't run. */
+export async function getNews(limit = 400): Promise<NewsArticle[]> {
+  const parsed = await cachedParse(path.join(DATA_DIR, "news", "articles.csv"), parseNews);
+  return (parsed ?? []).slice(0, limit);
+}
+
+export async function getNewsForSymbol(symbol: string, limit = 20): Promise<NewsArticle[]> {
+  const wanted = symbol.toUpperCase();
+  return (await getNews(1500)).filter((a) => a.symbols.includes(wanted)).slice(0, limit);
 }

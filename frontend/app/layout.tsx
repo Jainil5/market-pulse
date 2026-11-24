@@ -2,10 +2,10 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
-import { SiteNav } from "@/components/site-nav";
+import { AppShell } from "@/components/shell/app-shell";
 
 const geistSans = Geist({
-  variable: "--font-geist-sans",
+  variable: "--font-sans",
   subsets: ["latin"],
 });
 
@@ -15,9 +15,12 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "MarketPulse — Indian equity intelligence",
+  title: {
+    default: "Market Intelligence — NSE news, disclosures & alerts",
+    template: "%s · Market Intelligence",
+  },
   description:
-    "News-first stock intelligence for NSE equities: watchlists, daily charts, and AI-assisted news analysis.",
+    "Indian equity intelligence layered around TradingView charts: NSE price data, BSE/NSE disclosures, stock-mapped news, alerts, watchlists and a portfolio view.",
 };
 
 export default function RootLayout({
@@ -26,14 +29,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" className="dark">
       <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
-        <SiteNav />
-        <main className="mx-auto max-w-6xl px-4 py-8">{children}</main>
-        <footer className="mx-auto max-w-6xl px-4 pb-8 text-xs text-muted-foreground">
-          MarketPulse displays information and model-generated analysis, not investment advice.
-          Verify against official exchange sources before making any decision.
-        </footer>
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

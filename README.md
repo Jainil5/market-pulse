@@ -1,11 +1,12 @@
-# MarketPulse 📈
+# Market Intelligence
 
-A news-first stock intelligence app for Indian equities (NSE). MarketPulse
-combines daily market data, company announcements, AI-powered news analysis,
-and (later) carefully validated predictive insights — complementing charting
-platforms rather than competing with them.
+A news-first stock intelligence app for Indian equities (NSE), built to sit
+*alongside* TradingView rather than replace it. The Python pipeline supplies
+daily market data and company disclosures; the Next.js app layers market
+breadth, a stock directory, watchlists, a portfolio book, alerts and an AI
+research chat around TradingView's own chart widgets and deep links.
 
-> MarketPulse displays information and model-generated analysis, **not
+> Market Intelligence displays information and model-generated analysis, **not
 > investment advice**. Predictive features ship only after leakage-safe,
 > out-of-sample validation.
 
@@ -25,11 +26,28 @@ platforms rather than competing with them.
   list (`mapping_method=exchange_filing`, relevance 1.0).
 - Everything runs on the local CSV store in `data/` — no database required
   to use the app today.
-- Next.js 16 dashboard reading the CSVs directly: top movers, searchable
-  stock directory, stock detail with Recharts price history, and a
-  browser-local watchlist (localStorage).
-- News feed UI in place — the ingestion pipeline now writes the CSV it will
-  read; wiring the page to it is the next step.
+- Next.js 16 frontend in TradingView's dark theme, reading those CSVs
+  directly (see [Frontend](#frontend-market-intelligence)):
+  - **TradingView chart widgets** — advanced chart, technical-analysis gauge,
+    symbol info, ticker tape, events and mini-symbol strips, all on `NSE:`
+    symbols, with a Recharts fallback when the widgets can't load.
+  - **Stock directory** — searchable board with sector chips, sortable
+    quotes table, sparklines, volume-spike flags, movers/most-traded panels.
+  - **Stock detail pages** — snapshot tiles, live TradingView strip and chart,
+    disclosures for that symbol, sector peers, 52-week/volume sheet, and
+    one-click alert shortcuts.
+  - **Watchlists** — multiple browser-local lists, seed-from-gainers, news
+    counts per symbol, export.
+  - **Portfolio dashboard** — holdings book, valuation vs. last close,
+    overall/day P&L, allocation and sector-exposure bars.
+  - **Alert creation interface** — price/change/volume/news rules evaluated
+    against the current snapshot, with triggered/watching/needs-data status
+    and CSV export.
+  - **News dashboard** — day-grouped feed with text, symbol, source, mapping
+    method and relevance filters plus load-more paging.
+  - **AI research chat** — `/api/research` grounds the question in the CSV
+    snapshot; answers come from an LLM when `LLM_*` is configured, otherwise
+    from a local digest, always with citation chips.
 - Supabase migrations for the later database phase are ready in
   `supabase/` (stocks, OHLCV, news, watchlists, notifications, RLS) —
   applied whenever you decide to move off CSVs.
@@ -38,8 +56,10 @@ platforms rather than competing with them.
 
 - Scheduled news ingestion worker (Oracle Cloud) with checkpoints and Supabase
   sync for the news CSVs.
+- Alert *delivery* (email/Telegram/webhook) — the rules and evaluation exist,
+  the worker does not yet.
 - AI event classification, sentiment, and summaries with provenance.
-- Personalized end-of-day digests and alert delivery.
+- Personalized end-of-day digests.
 - Supabase migration from the CSV store (schema + `--sync` already built).
 - Probability forecasts — experimental until robustly validated.
 
@@ -52,8 +72,11 @@ Google News RSS / yfinance / GDELT / BSE disclosures (news)
         v
 backend/ (Python jobs)          data/ (CSV store)         frontend/ (Next.js)
 fetch -> validate ----------->  stocks.csv                reads CSVs directly
-                                prices/{id}_{name}.csv --> dashboard / stocks /
-                                news/articles.csv             detail / news / watchlist
+                                prices/{id}_{name}.csv --> overview / stocks /
+                                news/articles.csv             detail / watchlist /
+                                                              portfolio / news /
+                                                              alerts / research
+                                                            + TradingView widgets
 ```
 
 The app is intentionally CSV-first: the pipeline owns ingestion and
@@ -77,10 +100,52 @@ backend/           Python 3.11 pipeline (jobs/scripts, no HTTP API)
   db/              Supabase client + CSV->Supabase sync
   tests/           pytest suite (network mocked)
 frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts
+  app/             pages (below) + api/research + api/symbols
+  components/      shell (nav rail, top bar, index strip, symbol search),
+                   boards (stock/news/watchlist/portfolio/alert/research),
+                   trading-view widgets, ui primitives
+  lib/             csv-store reader, market aggregations, alerts + portfolio
+                   math, TradingView helpers, localStorage hooks, formatters
 supabase/          SQL migrations + setup guide (apply manually)
 docs/              design specs
 data/              gitignored local CSV store (stocks.csv, prices/, news/)
 ```
+
+## Frontend (Market Intelligence)
+
+`frontend/` is a Next.js 16 App Router project that reads `data/` on the
+server and renders the intelligence layer. No database, no backend API process.
+
+| Route | What it does |
+|---|---|
+| `/` | Market overview: session tiles, advance/decline breadth, sector heat, top gainers/losers, volume spikes, newest disclosures, index tape, events calendar. |
+| `/stocks` | Stock directory: search, sector chips, sortable quotes table with sparklines and spike flags, biggest movers / most-traded panels, plus a link to TradingView's own screener. |
+| `/stocks/[symbol]` | Detail page: snapshot tiles, TradingView symbol strip + advanced chart (Recharts fallback), per-symbol disclosures, sector peers, news timeline, technical gauge, alert shortcuts. |
+| `/watchlist` | Multiple watchlists with news counts, alert links, seed-from-gainers, export. |
+| `/portfolio` | Holdings book with last-close valuation, overall/day P&L, weight and sector-exposure bars. |
+| `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method and relevance, with paging. |
+| `/alerts` | Alert creation and status board: rule form, bulk add, evaluated triggered/watching/needs-data states, CSV export. |
+| `/research` | AI research chat grounded in the CSV snapshot, with citation chips and a local-digest fallback. |
+| `/api/research` | Server route that builds grounding, calls the LLM when configured, returns `{mode, reply, citations}`. |
+| `/api/symbols` | Symbol lookup used by the nav search. |
+
+**Positioning vs. TradingView.** Charts, technical ratings, symbol pages and
+market watch are TradingView's own embeddable widgets (`NSE:` prefixed), and
+every stock page deep-links into the user's TradingView layout. Market
+Intelligence contributes what TradingView does not do for Indian
+disclosures here: the stock master, the news/filings corpus, the mapping of a
+story to its symbols, alert rules evaluated against that corpus, the portfolio
+book, and a research assistant grounded in the local data.
+
+**Where state lives.** Prices, news and the stock master come from the server
+(CSVs). Watchlists, portfolio holdings, alert rules and the research thread are
+stored in the browser under `mi.*.v1` localStorage keys — no accounts yet, so
+the data stays on the device until the Supabase phase replaces it.
+
+**Alerts are evaluated, not delivered.** Rules are scored against the current
+snapshot at page render, so the status board is honest about what is triggered
+and what lacks price data. Email/Telegram/webhook delivery is disabled in the
+UI until the Phase 3 worker exists.
 
 ## Quickstart
 
@@ -168,6 +233,20 @@ That's it — the app reads `data/` directly, no env vars or database needed.
 If the CSVs are missing or live elsewhere, pages show setup guidance (see
 `frontend/.env.example` for `MARKETPULSE_DATA_DIR`).
 
+Optional: copy `frontend/.env.example` to `frontend/.env.local` and set
+`LLM_API_KEY`/`LLM_MODEL` (plus `LLM_BASE_URL` for a non-OpenAI endpoint) to
+turn the `/research` chat from a local digest into an LLM answer. The route
+still only sends data pulled from the CSVs and returns citations.
+
+Quality gates used by CI:
+
+```bash
+cd frontend
+npm run lint      # eslint (flat config, eslint-config-next)
+npx tsc --noEmit  # types
+npm run build     # next build with cacheComponents + partial prerender
+```
+
 ### Later: Supabase
 
 When you're ready to move off CSVs: apply `supabase/migrations/001–003` in
@@ -178,8 +257,12 @@ the SQL editor, fill `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` in
 ## Configuration & secrets
 
 - `.env.example` documents every variable; copy to `.env` (gitignored).
+- `frontend/.env.example` covers the frontend only (`MARKETPULSE_DATA_DIR`,
+  `LLM_*` for `/research`); copy it to `frontend/.env.local`.
 - `SUPABASE_SERVICE_ROLE_KEY` stays server-side only (backend `.env`, GitHub
   Actions secrets). Never prefix it with `NEXT_PUBLIC_`.
+- `LLM_API_KEY` is read inside server code only (the `/api/research` route and
+  the backend jobs). It must never appear in a `NEXT_PUBLIC_*` variable.
 - Scheduled-job credentials belong in GitHub Actions Secrets.
 
 ## CI
@@ -193,9 +276,9 @@ the SQL editor, fill `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` in
 |---|---|---|
 | 1 | Repo, pipeline foundation, CSV-first app shell | ✅ this release |
 | 2 | Scheduled OHLCV refresh (GitHub Actions), freshness checks | ⏭ next |
-| 3 | News ingestion worker (Oracle Cloud) + checkpoints | 🚧 keyless ingestion lives in `jobs.update_news`; scheduler/checkpoints next |
-| 4 | AI classification/summaries + news UI | planned (UI stubbed) |
-| 5 | Digests & notifications | planned |
+| 3 | News ingestion worker (Oracle Cloud) + checkpoints, alert delivery | 🚧 ingestion runs via `jobs.update_news`; scheduler, checkpoints and email/Telegram/webhook delivery next |
+| 4 | AI classification/summaries + news UI | 🚧 news dashboard and grounded `/research` chat are live; automated classification next |
+| 5 | Digests & notifications | planned (alert rules and statuses exist in the browser) |
 | 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
 | 7 | Prediction research (walk-forward eval, calibration) | gated on data quality |
 
