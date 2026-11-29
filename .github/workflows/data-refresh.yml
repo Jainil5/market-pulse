@@ -1,0 +1,102 @@
+name: Data refresh
+
+# The CSV store is the app's data source, so it has to be touched on market
+# days. This workflow runs the same jobs you run locally, then gates on the
+# freshness report: a run that leaves the store half-filled fails loudly
+# instead of quietly serving a stale board.
+#
+# Note on sources: `bse_corporate` is intentionally NOT in the scheduled run.
+# bseindia.com sits behind Akamai and rejects datacenter IPs (GitHub Actions
+# included), so the disclosure scrape belongs on the residential/India host
+# (Oracle Free Tier, Phase 3) rather than here. google_news and yfinance are
+# keyless and work from Actions.
+
+on:
+  schedule:
+    # 16:15 IST Mon-Fri — after the NSE close, catches the day's candles
+    - cron: "45 10 * * 1-5"
+    # 09:15 IST Mon-Fri — morning news sweep before the open
+    - cron: "45 3 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      skip_prices:
+        description: "Refresh the stock master and news only (no OHLCV fetch)"
+        type: boolean
+        default: false
+      news_sources:
+        description: "Comma-separated news sources"
+        required: false
+        default: "google_news,yfinance"
+      push_data:
+        description: "Commit the resulting CSV store to the data-snapshot branch"
+        type: boolean
+        default: false
+
+concurrency:
+  group: data-refresh
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    name: Refresh ${{ github.event_name == 'schedule' && 'on schedule' || 'manually' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install pipeline
+        run: pip install -e ".[dev]"
+
+      - name: Stock master + OHLCV
+        if: ${{ !inputs.skip_prices }}
+        run: python -m jobs.update_market_data --fail-on-error
+
+      - name: Stock master only
+        if: ${{ inputs.skip_prices }}
+        run: python -m jobs.update_market_data --skip-prices
+
+      - name: News ingestion
+        continue-on-error: true
+        run: >
+          python -m jobs.update_news
+          --sources "${{ inputs.news_sources || 'google_news,yfinance' }}"
+
+      - name: Rebuild the status report
+        run: python -m jobs.update_status
+
+      # Prices must cover the whole universe; news is allowed to be a day old
+      # (weekends, holidays and provider rate limits are normal).
+      - name: Freshness gate
+        run: python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84
+
+      - name: Upload the CSV store
+        uses: actions/upload-artifact@v4
+        with:
+          name: market-pulse-data-${{ github.run_id }}
+          path: data
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish to the data-snapshot branch
+        if: ${{ inputs.push_data }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git checkout --orphan data-snapshot
+          git rm -rf --cached . --quiet
+          git add -f data
+          git -c user.name="data-refresh" -c user.email="actions@users.noreply.github.com" \
+            commit -m "data: refresh $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push --force origin data-snapshot

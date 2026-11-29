@@ -139,3 +139,64 @@ export interface ResearchMessage {
   mode?: "llm" | "local" | "error";
   error?: string;
 }
+
+/** Mirror of data/status.json, written by backend/services/market_data/status.py. */
+export interface StatusReport {
+  version: number;
+  generated_at: string;
+  data_dir: string;
+  stocks: { total: number; active: number; sectors: number };
+  prices: {
+    files: number;
+    rows: number;
+    symbols: number;
+    coverage_pct: number;
+    last_session: string | null;
+    sessions: Record<string, number>;
+    behind: { symbol: string; last: string }[];
+    behind_count: number;
+    missing: string[];
+    missing_count: number;
+  };
+  news: {
+    rows: number;
+    mapped: number;
+    unmapped: number;
+    symbols: number;
+    newest_published: string | null;
+    newest_ingested: string | null;
+    sources: { source: string; rows: number }[];
+  };
+  jobs: Record<string, { ok?: boolean; seconds?: number; ran_at?: string; summary?: unknown }>;
+  run_log: {
+    job: string;
+    ran_at: string;
+    ok: boolean;
+    seconds: number | null;
+    summary: unknown;
+  }[];
+}
+
+/** How current one side of the store is, computed in the browser. */
+export type FreshnessLevel = "fresh" | "ageing" | "stale" | "missing";
+
+export interface Freshness {
+  /** Where the numbers came from: the pipeline's own report, or a file scan. */
+  source: "report" | "derived";
+  generatedAt: string | null;
+  stocksActive: number;
+  priced: number;
+  coveragePct: number;
+  lastSession: string | null;
+  priceRows: number;
+  behind: number;
+  missing: string[];
+  newsRows: number;
+  newsMapped: number;
+  newsSymbols: number;
+  newestPublished: string | null;
+  newestIngested: string | null;
+  newsSources: { source: string; rows: number }[];
+  jobs: StatusReport["jobs"];
+  runLog: StatusReport["run_log"];
+}

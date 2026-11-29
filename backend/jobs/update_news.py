@@ -16,9 +16,11 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 
 from config import (
     DEFAULT_STOCKS_FILE,
+    NEWS_DIR,
     NEWS_FILE,
     NEWS_LOOKBACK_HOURS,
     NEWS_MARKET_LIMIT,
@@ -27,6 +29,7 @@ from config import (
     NEWS_REQUEST_INTERVAL,
     STOCKS_FILE,
 )
+from services.market_data.status import update_status
 from services.news.fetch_news import load_stock_list, update_news
 from services.news.providers import DEFAULT_PROVIDERS, PROVIDERS
 
@@ -65,6 +68,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run", action="store_true", help="Resolve the stock list without fetching"
     )
+    parser.add_argument(
+        "--fail-on-error",
+        action="store_true",
+        help="Exit 1 when any provider call fails, so cron/CI reports a partial run",
+    )
+    parser.add_argument(
+        "--no-status", action="store_true", help="Skip rewriting data/status.json"
+    )
     return parser.parse_args(argv)
 
 
@@ -75,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stdout,
     )
     args = parse_args(argv)
+    started = time.monotonic()
 
     symbols = [s.strip() for s in args.symbols.split(",") if s.strip()] if args.symbols else None
     records = load_stock_list(
@@ -103,11 +115,27 @@ def main(argv: list[str] | None = None) -> int:
         request_interval=NEWS_REQUEST_INTERVAL,
     )
 
-    if summary["failed"]:
+    ok = not summary["failed"]
+    if not ok:
         logger.warning(
             "%s provider calls failed; rerun the job to retry them", len(summary["failed"])
         )
-    return 0
+
+    if not args.no_status:
+        update_status(
+            {
+                "update_news": {
+                    "ok": ok,
+                    "seconds": round(time.monotonic() - started, 1),
+                    "summary": summary,
+                }
+            },
+            stocks_file=STOCKS_FILE,
+            price_dir=NEWS_DIR.parent / "prices",
+            news_file=args.news_file,
+        )
+
+    return 0 if ok or not args.fail_on_error else 1
 
 
 if __name__ == "__main__":

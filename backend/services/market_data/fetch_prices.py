@@ -35,8 +35,13 @@ def with_retries(
     *,
     attempts: int = FETCH_MAX_RETRIES,
     base_delay: float = FETCH_BACKOFF_BASE_SECONDS,
+    log: logging.Logger | None = None,
 ):
-    """Call ``fn`` with exponential backoff; raise the last error."""
+    """Call ``fn`` with exponential backoff; raise the last error.
+
+    ``log`` lets other services (news providers) attribute retries to their own
+    logger instead of this module's.
+    """
     last_error: Exception | None = None
     for attempt in range(attempts):
         try:
@@ -45,8 +50,10 @@ def with_retries(
             last_error = error
             if attempt < attempts - 1:
                 delay = base_delay * (2**attempt)
-                logger.warning("Transient failure (attempt %s/%s): %s — retrying in %.1fs",
-                               attempt + 1, attempts, error, delay)
+                (log or logger).warning(
+                    "Transient failure (attempt %s/%s): %s — retrying in %.1fs",
+                    attempt + 1, attempts, error, delay,
+                )
                 time.sleep(delay)
     raise last_error  # type: ignore[misc]
 
@@ -139,22 +146,26 @@ def update_all_prices(
     price_dir: Path = PRICE_DIR,
     limit: int | None = None,
 ) -> dict[str, int]:
-    """Fetch prices for all active stocks; per-stock failures don't stop the job."""
+    """Fetch prices for every active stock (or a pre-filtered frame).
+
+    Per-stock failures are collected instead of stopping the batch, so a partial
+    run still writes what it got — and the caller can fail a cron job on it.
+    """
     active = stocks[stocks["is_active"] == True]  # noqa: E712
     if limit:
         active = active.head(limit)
 
-    summary = {"updated": 0, "skipped": 0, "failed": 0}
+    summary = {"updated": 0, "skipped": 0, "failed": 0, "errors": []}
     for _, row in active.iterrows():
         try:
-            result = update_price_file(row, price_dir=price_dir)
-            summary[result] += 1
+            summary[update_price_file(row, price_dir=price_dir)] += 1
         except Exception as error:  # noqa: BLE001 - keep the batch alive
             summary["failed"] += 1
+            summary["errors"].append(f"{row.get('yahoo_ticker', '?')}: {error}")
             logger.error("Price fetch failed for %s: %s", row.get("yahoo_ticker", "?"), error)
 
     logger.info(
-        "Price fetch summary: %s updated / %s skipped / %s failed",
-        summary["updated"], summary["skipped"], summary["failed"],
+        "Price fetch summary: %s updated / %s skipped / %s failed of %s",
+        summary["updated"], summary["skipped"], summary["failed"], len(active),
     )
     return summary

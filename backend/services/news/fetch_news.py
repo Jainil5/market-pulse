@@ -444,7 +444,8 @@ def update_news(
     for name in market_names:
         try:
             found = with_retries(
-                lambda f=providers[name]: f(records, limit=market_limit, hours=hours)
+                lambda f=providers[name]: f(records, limit=market_limit, hours=hours),
+                log=logger,
             )
         except Exception as error:  # noqa: BLE001 - one bad source must not stop the run
             failed.append(f"market:{name}")
@@ -460,7 +461,8 @@ def update_news(
         for name in stock_names:
             try:
                 found = with_retries(
-                    lambda f=providers[name], r=record: f(r, limit=max_per_query, hours=hours)
+                    lambda f=providers[name], r=record: f(r, limit=max_per_query, hours=hours),
+                    log=logger,
                 )
             except Exception as error:  # noqa: BLE001 - one bad source must not stop the run
                 failed.append(f"{record['symbol']}:{name}")

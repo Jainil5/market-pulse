@@ -6,6 +6,7 @@ import {
   Activity,
   Bell,
   Briefcase,
+  Database,
   LayoutDashboard,
   Newspaper,
   Sparkles,
@@ -23,6 +24,7 @@ export const NAV_ITEMS = [
   { href: "/news", label: "News", icon: Newspaper, hint: "Disclosures & press" },
   { href: "/alerts", label: "Alerts", icon: Bell, hint: "Rules & triggers" },
   { href: "/research", label: "Research", icon: Sparkles, hint: "Ask about a stock" },
+  { href: "/status", label: "Data", icon: Database, hint: "Pipeline freshness" },
 ] as const;
 
 function NavItem({

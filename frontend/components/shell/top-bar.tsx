@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { Activity, Radio } from "lucide-react";
+import { FreshnessBar } from "@/components/freshness-bar";
 import { SymbolSearch } from "@/components/shell/symbol-search";
 
-/** Brand + global search. Deliberately data-free so the shell stays static. */
+/** Brand + global search + data freshness. Deliberately data-free: the chip fetches. */
 export function TopBar() {
   return (
     <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--background)]/95 backdrop-blur">
@@ -26,6 +27,7 @@ export function TopBar() {
         </div>
 
         <div className="hidden shrink-0 items-center gap-2 md:flex">
+          <FreshnessBar />
           <Link
             href="/alerts"
             className="rounded border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted-foreground)] transition-colors hover:border-[var(--brand)] hover:text-foreground"

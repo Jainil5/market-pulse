@@ -25,7 +25,13 @@ research chat around TradingView's own chart widgets and deep links.
   *every* disclosure filed that day, then keeps the rows that map to our stock
   list (`mapping_method=exchange_filing`, relevance 1.0).
 - Everything runs on the local CSV store in `data/` — no database required
-  to use the app today.
+  to use the app today: 200/200 Nifty 200 symbols with a year of daily candles
+  (~49k rows) and the current news window.
+- The pipeline writes its own health report (`data/status.json`): universe
+  coverage, last session, symbols behind, rows per news source and the last
+  runs of every job. The frontend shows it as a freshness chip in the top bar
+  and a full `/status` page, and
+  `python -m jobs.update_status --check` turns it into a CI/cron gate.
 - Next.js 16 frontend in TradingView's dark theme, reading those CSVs
   directly (see [Frontend](#frontend-market-intelligence)):
   - **TradingView chart widgets** — advanced chart, technical-analysis gauge,
@@ -126,8 +132,10 @@ server and renders the intelligence layer. No database, no backend API process.
 | `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method and relevance, with paging. |
 | `/alerts` | Alert creation and status board: rule form, bulk add, evaluated triggered/watching/needs-data states, CSV export. |
 | `/research` | AI research chat grounded in the CSV snapshot, with citation chips and a local-digest fallback. |
+| `/status` | Data-store diagnostics: coverage, session spread, source mix, job history, and what to run to fix gaps. |
 | `/api/research` | Server route that builds grounding, calls the LLM when configured, returns `{mode, reply, citations}`. |
 | `/api/symbols` | Symbol lookup used by the nav search. |
+| `/api/status` | Freshness report for the top-bar chip (the shell reads no data itself). |
 
 **Positioning vs. TradingView.** Charts, technical ratings, symbol pages and
 market watch are TradingView's own embeddable widgets (`NSE:` prefixed), and
@@ -247,6 +255,26 @@ npx tsc --noEmit  # types
 npm run build     # next build with cacheComponents + partial prerender
 ```
 
+### 4. Keeping the store fresh
+
+Every fetch job ends by rewriting `data/status.json`, so freshness is a fact the
+app can show rather than guess:
+
+```bash
+cd backend && source .venv/bin/activate
+python -m jobs.update_market_data --fail-on-error       # all 200 active symbols
+python -m jobs.update_market_data --symbols RELIANCE,TCS # targeted retry
+python -m jobs.update_news --fail-on-error
+python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84
+```
+
+`--fail-on-error` exits 1 when any symbol or provider call failed, and
+`update_status --check` exits 1 when the store itself is unhealthy — that is what
+`.github/workflows/data-refresh.yml` runs on a schedule (16:15 and 09:15 IST,
+Mon–Fri). It uploads the CSV store as an artifact; the optional
+`data-snapshot` branch push is off unless you run the workflow manually with
+`push_data` checked.
+
 ### Later: Supabase
 
 When you're ready to move off CSVs: apply `supabase/migrations/001–003` in
@@ -270,12 +298,17 @@ the SQL editor, fill `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` in
 `.github/workflows/ci.yml` runs on pushes/PRs: backend (`ruff` + mocked
 `pytest`) and frontend (`eslint` + `next build`). No secrets required.
 
+`.github/workflows/data-refresh.yml` runs the pipeline on market days and gates
+on the freshness report. It needs no secrets for the keyless sources; `bse_corporate`
+is excluded because GitHub's datacenter IPs are blocked by Akamai (that source
+belongs on the India-based worker in Phase 3).
+
 ## Roadmap
 
 | Phase | Deliverable | Status |
 |---|---|---|
 | 1 | Repo, pipeline foundation, CSV-first app shell | ✅ this release |
-| 2 | Scheduled OHLCV refresh (GitHub Actions), freshness checks | ⏭ next |
+| 2 | Scheduled OHLCV refresh (GitHub Actions), freshness checks | ✅ `data-refresh.yml` + `status.json` + `/status` |
 | 3 | News ingestion worker (Oracle Cloud) + checkpoints, alert delivery | 🚧 ingestion runs via `jobs.update_news`; scheduler, checkpoints and email/Telegram/webhook delivery next |
 | 4 | AI classification/summaries + news UI | 🚧 news dashboard and grounded `/research` chat are live; automated classification next |
 | 5 | Digests & notifications | planned (alert rules and statuses exist in the browser) |

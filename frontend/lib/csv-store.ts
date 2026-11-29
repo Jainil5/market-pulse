@@ -3,7 +3,14 @@ import { readdir, stat } from "node:fs/promises";
 
 import { parse } from "csv-parse/sync";
 
-import type { Candle, NewsArticle, Quote, Stock } from "@/lib/types";
+import type {
+  Candle,
+  Freshness,
+  NewsArticle,
+  Quote,
+  StatusReport,
+  Stock,
+} from "@/lib/types";
 
 /**
  * Filesystem store for the Python pipeline's CSV output (repo `data/`).
@@ -228,4 +235,108 @@ export async function getNews(limit = 400): Promise<NewsArticle[]> {
 export async function getNewsForSymbol(symbol: string, limit = 20): Promise<NewsArticle[]> {
   const wanted = symbol.toUpperCase();
   return (await getNews(1500)).filter((a) => a.symbols.includes(wanted)).slice(0, limit);
+}
+
+/** The pipeline's own report, when it has written one. */
+export async function getStatusReport(): Promise<StatusReport | null> {
+  return cachedParse(path.join(DATA_DIR, "status.json"), (text) => JSON.parse(text) as StatusReport);
+}
+
+const EMPTY_FRESHNESS: Freshness = {
+  source: "derived",
+  generatedAt: null,
+  stocksActive: 0,
+  priced: 0,
+  coveragePct: 0,
+  lastSession: null,
+  priceRows: 0,
+  behind: 0,
+  missing: [],
+  newsRows: 0,
+  newsMapped: 0,
+  newsSymbols: 0,
+  newestPublished: null,
+  newestIngested: null,
+  newsSources: [],
+  jobs: {},
+  runLog: [],
+};
+
+/**
+ * How current the store is. Prefers data/status.json (written by the jobs) and
+ * falls back to scanning the CSVs through the same cached readers the pages use,
+ * so the banner works before the pipeline has ever produced a report.
+ */
+export async function getFreshness(): Promise<Freshness> {
+  const report = await getStatusReport();
+  if (report) {
+    return {
+      source: "report",
+      generatedAt: report.generated_at ?? null,
+      stocksActive: report.stocks?.active ?? 0,
+      priced: report.prices?.symbols ?? 0,
+      coveragePct: report.prices?.coverage_pct ?? 0,
+      lastSession: report.prices?.last_session ?? null,
+      priceRows: report.prices?.rows ?? 0,
+      behind: report.prices?.behind_count ?? 0,
+      missing: report.prices?.missing ?? [],
+      newsRows: report.news?.rows ?? 0,
+      newsMapped: report.news?.mapped ?? 0,
+      newsSymbols: report.news?.symbols ?? 0,
+      newestPublished: report.news?.newest_published ?? null,
+      newestIngested: report.news?.newest_ingested ?? null,
+      newsSources: report.news?.sources ?? [],
+      jobs: report.jobs ?? {},
+      runLog: report.run_log ?? [],
+    };
+  }
+
+  const [stocks, quotes, news] = await Promise.all([
+    getStocks(),
+    getQuotes(),
+    cachedParse(path.join(DATA_DIR, "news", "articles.csv"), parseNews),
+  ]);
+  if (stocks.length === 0 && quotes.size === 0 && (news ?? []).length === 0) {
+    return EMPTY_FRESHNESS;
+  }
+
+  const allNews = news ?? [];
+  const lastDates = [...quotes.values()].map((quote) => quote.lastDate).filter(Boolean).sort();
+  const lastSession = lastDates.at(-1) ?? null;
+  const covered = new Set<string>();
+  for (const article of allNews) for (const symbol of article.symbols) covered.add(symbol);
+
+  return {
+    source: "derived",
+    generatedAt: null,
+    stocksActive: stocks.length,
+    priced: quotes.size,
+    coveragePct: stocks.length ? Math.round((quotes.size / stocks.length) * 1000) / 10 : 0,
+    lastSession,
+    // Counting every CSV row here would mean parsing 200 files just for a
+    // banner, so the derived path leaves it out and the UI shows "—".
+    priceRows: 0,
+    behind: lastSession ? lastDates.filter((day) => day !== lastSession).length : 0,
+    missing: stocks
+      .filter((stock) => !quotes.has(stock.symbol.toUpperCase()))
+      .slice(0, 25)
+      .map((stock) => stock.symbol),
+    newsRows: allNews.length,
+    newsMapped: allNews.filter((article) => article.symbols.length > 0).length,
+    newsSymbols: covered.size,
+    newestPublished: allNews[0]?.published_at ?? null,
+    newestIngested:
+      allNews.map((article) => article.fetched_at).filter(Boolean).sort().at(-1) ?? null,
+    newsSources: Object.entries(
+      allNews.reduce<Record<string, number>>((totals, article) => {
+        totals[article.source_id] = (totals[article.source_id] ?? 0) + 1;
+        return totals;
+      }, {}),
+    )
+      .map(([source, rows]) => ({ source, rows }))
+      .sort((a, b) => b.rows - a.rows)
+      .slice(0, 8),
+    jobs: {},
+    runLog: [],
+  };
 }
