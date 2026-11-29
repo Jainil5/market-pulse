@@ -77,6 +77,27 @@ BSE_FETCH_TIMEOUT_MS = int(os.getenv("BSE_FETCH_TIMEOUT_MS", "45000"))
 NEWS_MARKET_LIMIT = int(os.getenv("NEWS_MARKET_LIMIT", "200"))
 
 # ---------------------------------------------------------------------------
+# Alert + digest delivery (jobs.deliver_alerts, jobs.send_digest)
+# ---------------------------------------------------------------------------
+# outbox (default) writes rendered messages to data/alerts/outbox/ so the whole
+# path can be tested with no credentials. smtp and resend deliver for real.
+ALERT_DIR = DATA_DIR / "alerts"
+# JSON the alert centre exports ("Download rules for the delivery worker").
+ALERT_RULES_FILE = ALERT_DIR / "rules.json"
+ALERT_TRANSPORT = os.getenv("ALERT_TRANSPORT", "outbox")
+ALERT_FROM_EMAIL = os.getenv("ALERT_FROM_EMAIL", "")
+# Fallback recipient for single-user/self-hosted runs; per-user rules use their
+# own address from Supabase auth when the DB is configured.
+ALERT_TO_EMAIL = os.getenv("ALERT_TO_EMAIL", "")
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+SMTP_HOST = os.getenv("SMTP_HOST", "")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USERNAME = os.getenv("SMTP_USERNAME", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+# Optional JSON ping alongside email (not a substitute — send() reports it).
+ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "")
+
+# ---------------------------------------------------------------------------
 # Supabase (optional — sync is skipped when unset)
 # ---------------------------------------------------------------------------
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")

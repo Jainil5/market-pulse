@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Bell } from "lucide-react";
 import { AlertCenter } from "@/components/alert-center";
+import { CloudSync } from "@/components/cloud-sync";
 import { SetupNotice } from "@/components/setup-notice";
 import { Panel } from "@/components/ui-kit";
 import { getDataStatus, getNews, getQuotes } from "@/lib/csv-store";
@@ -51,20 +52,30 @@ export default async function AlertsPage({
         initialValue={params.value ?? ""}
       />
 
-      <Panel title="Roadmap for this screen" subtitle="What turns these rules into push notifications">
+      <CloudSync />
+
+      <Panel
+        title="From this board to your inbox"
+        subtitle="What the export feeds, and what still needs a server"
+      >
         <div className="grid gap-2 text-xs text-[var(--muted-foreground)] sm:grid-cols-3">
           <p>
-            <span className="font-medium text-foreground">Worker.</span> A scheduled job re-reads the
-            exported rule JSON, evaluates it after each market-data run and records fires in Supabase
-            (<code>alert_rules</code> / <code>alert_events</code> migrations are already in the repo).
+            <span className="font-medium text-foreground">Worker.</span>{" "}
+            <code>jobs.deliver_alerts</code> reads the exported rules (or Supabase{" "}
+            <code>alert_rules</code>), evaluates them after each data refresh and records every fire
+            by idempotency key, so a repeated run stays silent.
           </p>
           <p>
-            <span className="font-medium text-foreground">Delivery.</span> Email, Telegram and webhook
-            channels, each with a per-user throttle so one volatile stock cannot flood the feed.
+            <span className="font-medium text-foreground">Delivery.</span> Email now — the default{" "}
+            <code>outbox</code> transport writes rendered messages to <code>data/alerts/outbox/</code>{" "}
+            so the path is verifiable without credentials; set{" "}
+            <code>ALERT_TRANSPORT=smtp</code> or <code>resend</code> to send for real. Telegram and
+            webhook report themselves as unbuilt rather than pretending.
           </p>
           <p>
             <span className="font-medium text-foreground">Faster ticks.</span> Intraday checks need a
-            live quote source; until then TradingView price alerts cover the minute-level case.
+            live quote source; until then TradingView price alerts cover the minute-level case, and{" "}
+            <code>jobs.send_digest</code> sends the close-of-day board.
           </p>
         </div>
       </Panel>

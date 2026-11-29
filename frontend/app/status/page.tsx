@@ -229,8 +229,19 @@ python -m jobs.update_status --check --max-news-age-hours 36`}
           </pre>
           <p>
             GitHub Actions runs the same sequence on a schedule in
-            <code className="mx-1">.github/workflows/data-refresh.yml</code> and uploads the
-            resulting CSV store as a build artifact.
+            <code className="mx-1">.github/workflows/data-refresh.yml</code>, uploads the
+            resulting CSV store as a build artifact, then runs the delivery jobs below.
+          </p>
+          <pre className="overflow-x-auto rounded border border-[var(--border)] bg-[var(--background)]/60 p-3 text-xs leading-relaxed">
+{`# rules the alert centre exported to data/alerts/rules.json
+python -m jobs.deliver_alerts --dry-run   # what would go out
+python -m jobs.send_digest                # close-of-day board`}
+          </pre>
+          <p>
+            Both default to the <code className="mx-1">outbox</code> transport, which writes
+            rendered messages to <code className="mx-1">data/alerts/outbox/</code> and remembers
+            every fire in <code className="mx-1">data/alerts/delivered.json</code> — so a re-run
+            stays silent until something actually new happens.
           </p>
         </div>
       </Panel>

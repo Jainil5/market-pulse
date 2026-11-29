@@ -19,6 +19,7 @@ Run the files in `supabase/migrations/` in numeric order:
 | `001_stocks_ohlcv.sql` | `stocks`, `ohlcv_daily` (public market data) |
 | `002_news.sql` | `news_articles`, `news_stock_links`, `news_analyses`, `daily_stock_summaries` |
 | `003_user_tables_rls.sql` | `watchlists`, `watchlist_stocks`, `user_preferences`, `notification_jobs` + owner-only RLS |
+| `004_alert_rules.sql` | `alert_rules`, `alert_fires`, plus `email` / `alert_email_enabled` on `user_preferences` — what the delivery worker and the `/alerts` cloud sync use |
 
 All files are idempotent (`if not exists` / drop-before-create policies), so
 re-running them is safe.
@@ -29,9 +30,10 @@ re-running them is safe.
   readable by `anon` and `authenticated`. Writes happen **only** from the
   server-side Python pipeline using the service-role key (which bypasses RLS).
 - **User data** (`watchlists`, `watchlist_stocks`, `user_preferences`,
-  `notification_jobs`): strictly `auth.uid() = user_id`. The frontend can
-  manage watchlists and preferences directly; notification jobs are
-  read-only for users and written by the worker.
+  `notification_jobs`, `alert_rules`, `alert_fires`): strictly
+  `auth.uid() = user_id`. The frontend manages watchlists, preferences and alert
+  rules directly; `notification_jobs` and `alert_fires` are read-only for users
+  and written by the delivery worker (service role).
 
 ## Secrets
 

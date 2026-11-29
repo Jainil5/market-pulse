@@ -31,6 +31,10 @@ on:
         description: "Commit the resulting CSV store to the data-snapshot branch"
         type: boolean
         default: false
+      skip_delivery:
+        description: "Refresh data only — do not evaluate rules or send anything"
+        type: boolean
+        default: false
 
 concurrency:
   group: data-refresh
@@ -47,6 +51,20 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    # Alert delivery is inert until an operator fills these in: with no
+    # ALERT_TRANSPORT the job defaults to "outbox", which writes rendered
+    # emails into data/alerts/outbox/ instead of reaching an inbox.
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      ALERT_TRANSPORT: ${{ secrets.ALERT_TRANSPORT }}
+      ALERT_FROM_EMAIL: ${{ secrets.ALERT_FROM_EMAIL }}
+      ALERT_TO_EMAIL: ${{ secrets.ALERT_TO_EMAIL }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +98,32 @@ jobs:
       # (weekends, holidays and provider rate limits are normal).
       - name: Freshness gate
         run: python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84
+
+      # Rules come from Supabase alert_rules (cloud sync) or data/alerts/rules.json
+      # (the alert centre's export). With neither present the job logs why and
+      # exits 0, so a data-only fork never fails on delivery.
+      - name: Deliver alert fires
+        if: ${{ !inputs.skip_delivery }}
+        run: python -m jobs.deliver_alerts --from-db --queue
+
+      - name: Send the close-of-day digest
+        if: ${{ !inputs.skip_delivery }}
+        run: |
+          hour=$(date -u +%H)
+          if [ "$((10#$hour))" -ge 10 ]; then
+            python -m jobs.send_digest --from-db
+          else
+            echo "morning run — the digest belongs to the post-close refresh"
+          fi
+
+      - name: Upload rendered messages
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: alert-outbox-${{ github.run_id }}
+          path: data/alerts/outbox
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload the CSV store
         uses: actions/upload-artifact@v4

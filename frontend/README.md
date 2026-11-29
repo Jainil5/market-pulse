@@ -36,22 +36,27 @@ app/
   watchlist/           browser-local watchlists
   portfolio/           holdings book, P&L, allocation
   news/                news dashboard with filters
-  alerts/              alert creation + evaluated status board
+  alerts/              alert creation + evaluated status board + cloud sync panel
   research/            AI research chat
   api/research/        grounding + LLM call + local digest fallback
   api/symbols/         symbol lookup for the nav search
+  api/status/          freshness payload for the top-bar chip
+  status/              data-store diagnostics page
 components/
   shell/               nav rail, top bar, index strip, symbol search
   trading-view.tsx     embed-widget wrappers (chart, gauge, symbol info, tape,
                        events, mini strip) + inline fallbacks
   *-board.tsx          feature boards (stock, news, watchlist, portfolio,
-                       alert-center, research-chat)
+                       alert-center, research-chat), cloud-sync, freshness-bar
   ui/, ui-kit.tsx      shadcn primitives + Panel/StatTile/Sparkline/SymbolChip/Pill
                        building blocks (setup-notice.tsx has SetupNotice/EmptyState)
 lib/
   csv-store.ts         mtime-cached CSV reader (the only data access layer)
   market.ts            pure aggregations: sector stats, breadth, spikes, digest
   alerts.ts            rule model + evaluateAlerts() against the snapshot
+                       (mirrored in backend/services/alerts for delivery)
+  freshness.ts         price/news/coverage levels for the status chip
+  supabase.ts          optional client — returns null when env is unset
   portfolio.ts         position valuation helpers
   tradingview.ts       NSE: symbol prefixes, deep links, widget script URLs
   storage.ts           localStorage hook (hydrated gate, quota-safe)
@@ -75,4 +80,8 @@ lib/
   still useful offline or when s3.tradingview.com is blocked.
 - **User data stays in the browser** until the Supabase phase: watchlists,
   holdings, alert rules and the research thread use the `mi.*.v1` keys in
-  `lib/storage.ts`.
+  `lib/storage.ts`. Alert rules are the exception that proves the rule — they
+  also export as `data/alerts/rules.json` (and sync to `alert_rules` when
+  `NEXT_PUBLIC_SUPABASE_*` is set) so the backend worker can email fires.
+- **No new server-side clock work.** Anything time-relative (freshness ages,
+  "x min ago") is computed in a client component from ISO strings.

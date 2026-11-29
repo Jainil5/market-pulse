@@ -47,25 +47,33 @@ research chat around TradingView's own chart widgets and deep links.
   - **Portfolio dashboard** — holdings book, valuation vs. last close,
     overall/day P&L, allocation and sector-exposure bars.
   - **Alert creation interface** — price/change/volume/news rules evaluated
-    against the current snapshot, with triggered/watching/needs-data status
-    and CSV export.
+    against the current snapshot, with triggered/watching/needs-data status, and
+    an export the delivery worker reads.
+  - **Alert delivery + daily digest** — `jobs.deliver_alerts` sends email for
+    rules that newly fired (deduped per session/story) and `jobs.send_digest`
+    sends the close-of-day board; both default to an on-disk outbox so they run
+    with no credentials. See [Alert delivery](#5-alert-delivery-and-the-daily-digest).
   - **News dashboard** — day-grouped feed with text, symbol, source, mapping
     method and relevance filters plus load-more paging.
   - **AI research chat** — `/api/research` grounds the question in the CSV
     snapshot; answers come from an LLM when `LLM_*` is configured, otherwise
     from a local digest, always with citation chips.
 - Supabase migrations for the later database phase are ready in
-  `supabase/` (stocks, OHLCV, news, watchlists, notifications, RLS) —
-  applied whenever you decide to move off CSVs.
+  `supabase/` (stocks, OHLCV, news, watchlists, notification queue, alert rules
+  and a fire log, all with owner-only RLS) — applied whenever you decide to move
+  off CSVs. The app uses them only for optional alert sync.
 
 **Next phases** (see [roadmap](#roadmap))
 
 - Scheduled news ingestion worker (Oracle Cloud) with checkpoints and Supabase
   sync for the news CSVs.
-- Alert *delivery* (email/Telegram/webhook) — the rules and evaluation exist,
-  the worker does not yet.
+- Telegram and webhook transports for alerts (email ships; the worker reports
+  the others as not built rather than silently dropping them).
+- Intraday alert ticks — delivery today follows the daily close, so minute-level
+  triggers still belong in TradingView's own alerts.
 - AI event classification, sentiment, and summaries with provenance.
-- Personalized end-of-day digests.
+- Fundamentals (revenue/EPS/margins) in the store, so results-day alerts can
+  compare against expectations.
 - Supabase migration from the CSV store (schema + `--sync` already built).
 - Probability forecasts — experimental until robustly validated.
 
@@ -99,19 +107,23 @@ that day.
 
 ```
 backend/           Python 3.11 pipeline (jobs/scripts, no HTTP API)
-  jobs/            entrypoints (update_market_data, update_news)
-  services/        market_data: fetch_stocks, fetch_prices, validate
+  jobs/            entrypoints (update_market_data, update_news, update_status,
+                   deliver_alerts, send_digest)
+  services/        market_data: fetch_stocks, fetch_prices, validate, status,
+                   read (CSV store -> quotes/news for the jobs)
                    news: providers (google_news/yfinance/gdelt/bse_corporate),
                    bse_corporate scraper, fetch_news
+                   alerts: rules, engine, board, templates, delivery, recipients
   db/              Supabase client + CSV->Supabase sync
   tests/           pytest suite (network mocked)
 frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts
-  app/             pages (below) + api/research + api/symbols
+  app/             pages (below) + api/research + api/symbols + api/status
   components/      shell (nav rail, top bar, index strip, symbol search),
                    boards (stock/news/watchlist/portfolio/alert/research),
                    trading-view widgets, ui primitives
   lib/             csv-store reader, market aggregations, alerts + portfolio
-                   math, TradingView helpers, localStorage hooks, formatters
+                   math, freshness view, TradingView helpers, localStorage hooks,
+                   optional Supabase client, formatters
 supabase/          SQL migrations + setup guide (apply manually)
 docs/              design specs
 data/              gitignored local CSV store (stocks.csv, prices/, news/)
@@ -130,7 +142,7 @@ server and renders the intelligence layer. No database, no backend API process.
 | `/watchlist` | Multiple watchlists with news counts, alert links, seed-from-gainers, export. |
 | `/portfolio` | Holdings book with last-close valuation, overall/day P&L, weight and sector-exposure bars. |
 | `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method and relevance, with paging. |
-| `/alerts` | Alert creation and status board: rule form, bulk add, evaluated triggered/watching/needs-data states, CSV export. |
+| `/alerts` | Alert board + creation: rule form, bulk add, triggered/watching/needs-data states, rules export for the worker, optional cloud sign-in to sync rules. |
 | `/research` | AI research chat grounded in the CSV snapshot, with citation chips and a local-digest fallback. |
 | `/status` | Data-store diagnostics: coverage, session spread, source mix, job history, and what to run to fix gaps. |
 | `/api/research` | Server route that builds grounding, calls the LLM when configured, returns `{mode, reply, citations}`. |
@@ -147,13 +159,18 @@ book, and a research assistant grounded in the local data.
 
 **Where state lives.** Prices, news and the stock master come from the server
 (CSVs). Watchlists, portfolio holdings, alert rules and the research thread are
-stored in the browser under `mi.*.v1` localStorage keys — no accounts yet, so
-the data stays on the device until the Supabase phase replaces it.
+stored in the browser under `mi.*.v1` localStorage keys. Alert rules are the one
+piece that can also live in Supabase: apply migration 004, set the two
+`NEXT_PUBLIC_SUPABASE_*` vars, and `/alerts` offers magic-link sign-in plus
+push/pull so the worker sees the same rules from any device.
 
-**Alerts are evaluated, not delivered.** Rules are scored against the current
-snapshot at page render, so the status board is honest about what is triggered
-and what lacks price data. Email/Telegram/webhook delivery is disabled in the
-UI until the Phase 3 worker exists.
+**Alerts are evaluated in the browser and delivered by the worker.** The board
+scores rules against the latest snapshot at render, so it is honest about what is
+triggered and what lacks price data — without a server round-trip. Email does not
+depend on the tab staying open: `jobs.deliver_alerts` mirrors the same rule
+semantics in Python, dedupes on an idempotency key, and sends what newly fired.
+Telegram and webhook are offered in the worker's config but report themselves as
+unimplemented until they exist.
 
 ## Quickstart
 
@@ -275,12 +292,61 @@ Mon–Fri). It uploads the CSV store as an artifact; the optional
 `data-snapshot` branch push is off unless you run the workflow manually with
 `push_data` checked.
 
+### 5. Alert delivery and the daily digest
+
+The browser board is live but forgetful: it cannot remember that it already told
+you about a fire, and it stops working when the tab closes. The worker adds the
+memory and the inbox.
+
+```bash
+cd backend && source .venv/bin/activate
+
+# 1. on /alerts press "rules for worker" and save it as data/alerts/rules.json
+# 2. see what would go out
+python -m jobs.deliver_alerts --dry-run
+
+# 3. deliver — the default transport writes data/alerts/outbox/
+python -m jobs.deliver_alerts --to you@example.com
+python -m jobs.send_digest    --to you@example.com   # close-of-day board
+
+# with Supabase applied: rules from alert_rules, one email per owner, queue rows
+python -m jobs.deliver_alerts --from-db --queue
+python -m jobs.send_digest    --from-db
+```
+
+What decides whether a message goes out:
+
+- **One idempotency key per fire** — `rule:kind:session_date` for price/change/
+  volume rules and `rule:kind:story_hash` for news rules, recorded in
+  `data/alerts/delivered.json`. Re-running the job is silent; a new session, or a
+  genuinely new story, fires again. A failed send is *not* recorded, so the next
+  run retries it.
+- **Transports**: `ALERT_TRANSPORT=outbox` (default) needs no credentials and
+  writes the rendered text plus HTML pair to `data/alerts/outbox/`, which is how
+  the whole path stays testable. `smtp` and `resend` deliver for real;
+  `telegram` and `webhook` return an explicit "not implemented" error instead of
+  pretending to send.
+- **Honest states**: a symbol with no rows in `data/prices/` counts as "needs
+  data", never as a passed alert, and each email carries the counts
+  (`3 watching, 1 need data`) so a quiet run looks quiet.
+- **Cron flags**: `--channels email`, `--session YYYY-MM-DD`, `--dry-run`,
+  `--force`, `--fail-on-error`.
+
+The digest is the retention half of this: breadth, top movers, volume spikes and
+the symbols your rules/watchlist cover, sent once per session
+(`digest:<owner>:<session>` dedupe key).
+
+`data-refresh.yml` runs both jobs after a healthy refresh once the delivery
+secrets exist; with none set the steps skip and the run stays data-only.
+
 ### Later: Supabase
 
-When you're ready to move off CSVs: apply `supabase/migrations/001–003` in
+When you're ready to move off CSVs: apply `supabase/migrations/001–004` in
 the SQL editor, fill `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` in
 `backend/.env`, and rerun the pipeline with `--sync`
-(details in [`supabase/README.md`](supabase/README.md)).
+(details in [`supabase/README.md`](supabase/README.md)). Migration 004
+(`alert_rules`, `alert_fires`, an email column on `user_preferences`) is the one
+the delivery worker and `/alerts` cloud sync use — the rest stay optional.
 
 ## Configuration & secrets
 
@@ -291,6 +357,9 @@ the SQL editor, fill `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` in
   Actions secrets). Never prefix it with `NEXT_PUBLIC_`.
 - `LLM_API_KEY` is read inside server code only (the `/api/research` route and
   the backend jobs). It must never appear in a `NEXT_PUBLIC_*` variable.
+- Alert delivery credentials (`SMTP_*`, `RESEND_API_KEY`, `ALERT_FROM_EMAIL`) are
+  backend-only too — the frontend never sends email, it only writes rules the
+  worker reads.
 - Scheduled-job credentials belong in GitHub Actions Secrets.
 
 ## CI
@@ -298,10 +367,12 @@ the SQL editor, fill `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` in
 `.github/workflows/ci.yml` runs on pushes/PRs: backend (`ruff` + mocked
 `pytest`) and frontend (`eslint` + `next build`). No secrets required.
 
-`.github/workflows/data-refresh.yml` runs the pipeline on market days and gates
-on the freshness report. It needs no secrets for the keyless sources; `bse_corporate`
-is excluded because GitHub's datacenter IPs are blocked by Akamai (that source
-belongs on the India-based worker in Phase 3).
+`.github/workflows/data-refresh.yml` runs the pipeline on market days, gates on
+the freshness report, then runs `jobs.deliver_alerts` and (on the post-close run)
+`jobs.send_digest`. It needs no secrets for the keyless sources or the default
+outbox transport; SMTP/Resend/Supabase keys only change *where* the messages
+land. `bse_corporate` is excluded because GitHub's datacenter IPs are blocked by
+Akamai (that source belongs on the India-based worker in Phase 3).
 
 ## Roadmap
 
@@ -309,9 +380,9 @@ belongs on the India-based worker in Phase 3).
 |---|---|---|
 | 1 | Repo, pipeline foundation, CSV-first app shell | ✅ this release |
 | 2 | Scheduled OHLCV refresh (GitHub Actions), freshness checks | ✅ `data-refresh.yml` + `status.json` + `/status` |
-| 3 | News ingestion worker (Oracle Cloud) + checkpoints, alert delivery | 🚧 ingestion runs via `jobs.update_news`; scheduler, checkpoints and email/Telegram/webhook delivery next |
+| 3 | News ingestion worker (Oracle Cloud) + checkpoints, alert delivery | 🚧 delivery is live (`jobs.deliver_alerts`, deduped, outbox/SMTP/Resend); the always-on scheduler and Telegram/webhook transports are next |
 | 4 | AI classification/summaries + news UI | 🚧 news dashboard and grounded `/research` chat are live; automated classification next |
-| 5 | Digests & notifications | planned (alert rules and statuses exist in the browser) |
+| 5 | Digests & notifications | ✅ `jobs.send_digest` — per-session board to email, deduped per owner |
 | 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
 | 7 | Prediction research (walk-forward eval, calibration) | gated on data quality |
 

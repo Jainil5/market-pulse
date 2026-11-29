@@ -31,7 +31,7 @@ const STATE_META: Record<AlertState, { label: string; tone: "up" | "muted" | "wa
 
 const CHANNELS: { id: AlertChannel; label: string; ready: boolean }[] = [
   { id: "app", label: "In-app board", ready: true },
-  { id: "email", label: "Email", ready: false },
+  { id: "email", label: "Email", ready: true },
   { id: "telegram", label: "Telegram", ready: false },
   { id: "webhook", label: "Webhook", ready: false },
 ];
@@ -43,8 +43,9 @@ function safeKind(value: string): AlertKind {
 
 /**
  * Alert creation + evaluation. Rules persist in this browser and are checked
- * against the CSV snapshot on load, so the board is useful before the Phase 3
- * delivery worker exists; the rule shape is already what that worker consumes.
+ * against the CSV snapshot on load, so the board is live without a server. The
+ * same rules export as the JSON that ``backend/jobs/deliver_alerts.py`` reads,
+ * which is what turns an "email" channel into an actual email.
  */
 export function AlertCenter({
   quotes,
@@ -206,7 +207,11 @@ export function AlertCenter({
                       key={channel.id}
                       type="button"
                       disabled={!channel.ready}
-                      title={channel.ready ? undefined : "Needs the Phase 3 delivery worker + secrets"}
+                      title={
+                        channel.ready
+                          ? "Delivered by jobs.deliver_alerts after each data run"
+                          : "Transport not implemented in the worker yet — email is"
+                      }
                       onClick={() =>
                         setForm((f) => ({
                           ...f,
@@ -274,8 +279,9 @@ export function AlertCenter({
             <Panel title="No alert rules yet" subtitle="Create one on the left, or start from the board.">
               <p className="text-sm text-[var(--muted-foreground)]">
                 Every rule is checked against the latest close and the ingested news the moment this
-                page loads. Triggered rules also stay listed here after the session, so nothing is
-                missed while the delivery worker is still on the roadmap.
+                page loads. Triggered rules also stay listed here after the session, and the same
+                rules go to the delivery worker on export — so an email fire does not depend on this
+                tab staying open.
               </p>
             </Panel>
           ) : (
@@ -286,11 +292,17 @@ export function AlertCenter({
                 <>
                   <button
                     type="button"
-                    onClick={() => downloadJson("market-intelligence-alerts.json", rules)}
+                    title="Save the file to data/alerts/rules.json, then run jobs.deliver_alerts"
+                    onClick={() =>
+                      downloadJson("market-intelligence-alerts.json", {
+                        exported_from: "Market Intelligence alert centre",
+                        rules,
+                      })
+                    }
                     className="rounded border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground"
                   >
                     <Download className="mr-1 inline size-3" />
-                    export
+                    rules for worker
                   </button>
                   <button
                     type="button"
@@ -375,7 +387,7 @@ export function AlertCenter({
             </Panel>
           )}
 
-          <Panel title="How alerts work here" subtitle="What runs today, and what the worker adds">
+          <Panel title="How alerts reach you" subtitle="This board is live; the worker is what sends">
             <div className="grid gap-2 text-xs sm:grid-cols-2">
               <div className="rounded border border-[var(--border)]/70 p-2.5">
                 <p className="mb-1 flex items-center gap-1.5 font-medium">
@@ -388,22 +400,37 @@ export function AlertCenter({
                     News keyword / source rules against ingested items — e.g. watch{" "}
                     <code>bse_corporate</code> for exchange filings on a symbol.
                   </li>
-                  <li>Rules persist per browser and export as JSON.</li>
+                  <li>Rules persist per browser and export as the worker&apos;s input.</li>
+                  <li>
+                    Email delivery with per-fire dedupe, so a re-run never sends the same alert
+                    twice.
+                  </li>
                 </ul>
               </div>
               <div className="rounded border border-[var(--border)]/70 p-2.5">
                 <p className="mb-1 flex items-center gap-1.5 font-medium">
                   <Info className="size-3.5 text-[var(--muted-foreground)]" />
-                  Needs the backend
+                  Still ahead
                 </p>
                 <ul className="space-y-1 text-[var(--muted-foreground)]">
-                  <li>Scheduled re-checks and email / Telegram / webhook delivery.</li>
                   <li>Intraday ticks — this board reads daily closes from data/prices.</li>
+                  <li>Telegram and webhook transports (the worker reports them as unbuilt).</li>
                   <li>
-                    Cross-device rules once the Supabase tables are applied.
+                    Cross-device rules once sign-in is wired to the <code>alert_rules</code> table.
                   </li>
                 </ul>
               </div>
+            </div>
+            <div className="mt-2 rounded border border-[var(--border)]/70 bg-[var(--secondary)]/60 p-2.5">
+              <p className="mi-label mb-1">Delivery worker</p>
+              <pre className="overflow-x-auto text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+                {`# 1. press "rules for worker" and save the file as data/alerts/rules.json
+# 2. after each data refresh, send whatever newly fired
+python -m jobs.deliver_alerts --to you@example.com   # --dry-run to preview
+python -m jobs.send_digest    --to you@example.com   # close-of-day board
+
+# default transport writes data/alerts/outbox/; set ALERT_TRANSPORT=smtp or resend`}
+              </pre>
             </div>
             {news.length > 0 && (
               <p className="mt-2 text-[11px] text-[var(--muted-foreground)]">
