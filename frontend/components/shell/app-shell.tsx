@@ -25,8 +25,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             advice. Verify against the exchange before acting.
           </span>
           <span>
-            Prices: NSE/yfinance via the Python pipeline · Charts &amp; live quotes: TradingView
-            widgets · Watchlists, portfolio and alerts stay in this browser
+            Prices: NSE/yfinance via the Python pipeline · Charts: our own candle engine on the CSV
+            store, with TradingView widgets for live ticks and drawings · Watchlists, portfolio,
+            chart layouts and alerts stay in this browser
           </span>
         </div>
       </footer>

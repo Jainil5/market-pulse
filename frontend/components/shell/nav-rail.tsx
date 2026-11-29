@@ -6,6 +6,7 @@ import {
   Activity,
   Bell,
   Briefcase,
+  ChartCandlestick,
   Database,
   LayoutDashboard,
   Newspaper,
@@ -19,6 +20,7 @@ import { cn } from "@/lib/utils";
 export const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: LayoutDashboard, hint: "Market board" },
   { href: "/stocks", label: "Stocks", icon: Table2, hint: "NSE directory" },
+  { href: "/chart", label: "Charts", icon: ChartCandlestick, hint: "In-house charting" },
   { href: "/watchlist", label: "Watchlist", icon: Star, hint: "Your lists" },
   { href: "/portfolio", label: "Portfolio", icon: Briefcase, hint: "Positions & P&L" },
   { href: "/news", label: "News", icon: Newspaper, hint: "Disclosures & press" },

@@ -14,6 +14,8 @@ export const STORAGE_KEYS = {
   alerts: "mi.alerts.v1",
   research: "mi.research.v1",
   layout: "mi.layout.v1",
+  chartSettings: "mi.chart.settings.v1",
+  chartLayouts: "mi.chart.layouts.v1",
 } as const;
 
 /**

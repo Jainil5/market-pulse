@@ -1,0 +1,568 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { Bookmark, Download, FileUp, Plus, X } from "lucide-react";
+
+import { CandleChart, OVERLAY_COLORS, type ChartOverlay } from "@/components/candle-chart";
+import { Panel } from "@/components/ui-kit";
+import {
+  CHART_TYPES,
+  DEFAULT_SETTINGS,
+  RANGES,
+  STUDY_LABELS,
+  alignOverlay,
+  clampRange,
+  containerHeight,
+  isSymbolToken,
+  normaliseLayouts,
+  normaliseSettings,
+  type ChartLayout,
+  type ChartSettings,
+  type ChartStudies,
+  type ChartType,
+} from "@/lib/chart";
+import { downloadJson, localId, STORAGE_KEYS, useLocalState } from "@/lib/storage";
+import { tvSymbolUrl } from "@/lib/tradingview";
+import type { Candle } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+/**
+ * The in-house charting surface: symbol rail, chart types, study toggles and
+ * saved layouts, all drawn from data/prices/*.csv through /api/candles.
+ *
+ * Everything here is browser state on purpose. Layouts and study settings belong
+ * to the device (same rule as watchlists and alert rules), so the page server
+ * renders as a deterministic shell and hydrates into whatever was saved.
+ */
+
+interface SeriesRow {
+  symbol: string;
+  company: string;
+  candles: Candle[];
+}
+
+interface CandlesResponse {
+  ok: boolean;
+  series: SeriesRow[];
+  /** In the stock master, but with no stored price rows. */
+  missing: string[];
+  /** Not in the stock master at all. */
+  unknown: string[];
+}
+
+/** One /api/candles answer, tagged with the symbol set it belongs to. */
+interface LoadState {
+  query: string;
+  series: SeriesRow[];
+  missing: string[];
+  unknown: string[];
+  error: string | null;
+}
+
+/** Ask for the whole stored history once; the range buttons then need no refetch. */
+const FETCH_SESSIONS = 1600;
+const MAX_SYMBOLS = 12;
+
+// Shared empty values, so a "not loaded yet" render keeps the same identity and
+// does not re-run the chart's memos on every parent render.
+const NO_SERIES: SeriesRow[] = [];
+const NO_SYMBOLS: string[] = [];
+
+const TYPE_LABELS: Record<ChartType, string> = {
+  candles: "Candles",
+  bars: "Bars",
+  line: "Line",
+  area: "Area",
+};
+
+function clean(symbols: unknown): string[] {
+  if (!Array.isArray(symbols)) return [];
+  const out: string[] = [];
+  for (const value of symbols) {
+    if (typeof value !== "string") continue;
+    const symbol = value.trim().toUpperCase();
+    if (isSymbolToken(symbol) && !out.includes(symbol)) out.push(symbol);
+    if (out.length >= MAX_SYMBOLS) break;
+  }
+  return out;
+}
+
+function ToolButton({
+  active,
+  onClick,
+  children,
+  title,
+}: {
+  active?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={onClick}
+      className={cn(
+        "rounded border px-2 py-1 text-[11px] transition-colors",
+        active
+          ? "border-[var(--brand)] bg-[var(--brand)]/15 text-foreground"
+          : "border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function ChartWorkspace({
+  initialSymbols = [],
+  height = 460,
+  showLayouts = true,
+  title = "Store chart",
+}: {
+  initialSymbols?: string[];
+  height?: number;
+  showLayouts?: boolean;
+  title?: string;
+}) {
+  const [symbols, setSymbols] = useState<string[]>(() => clean(initialSymbols));
+  const [draft, setDraft] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [layoutName, setLayoutName] = useState("");
+  const [fetched, setFetched] = useState<LoadState | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const {
+    value: storedSettings,
+    setValue: setStoredSettings,
+    hydrated,
+  } = useLocalState<unknown>(STORAGE_KEYS.chartSettings, DEFAULT_SETTINGS);
+  const { value: storedLayouts, setValue: setStoredLayouts } = useLocalState<unknown>(
+    STORAGE_KEYS.chartLayouts,
+    [],
+  );
+
+  const settings = useMemo(() => normaliseSettings(storedSettings), [storedSettings]);
+  const layouts = useMemo(() => normaliseLayouts(storedLayouts), [storedLayouts]);
+  const query = symbols.join(",");
+
+  useEffect(() => {
+    if (!query) return;
+    let cancelled = false;
+    fetch(`/api/candles?symbols=${encodeURIComponent(query)}&days=${FETCH_SESSIONS}`)
+      .then(async (response) => {
+        const body = (await response.json()) as Partial<CandlesResponse> & { error?: string };
+        if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+        return body;
+      })
+      .then(
+        (body) => {
+          if (!cancelled) {
+            setFetched({
+              query,
+              series: body.series ?? [],
+              missing: body.missing ?? [],
+              unknown: body.unknown ?? [],
+              error: null,
+            });
+          }
+        },
+        (cause: unknown) => {
+          if (!cancelled) {
+            setFetched({
+              query,
+              series: [],
+              missing: [],
+              unknown: [],
+              error: cause instanceof Error ? cause.message : "candles request failed",
+            });
+          }
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [query]);
+
+  // A response that belongs to an older symbol set is ignored rather than drawn:
+  // showing yesterday's chart under a ticker the user just typed would be a lie.
+  const state = fetched?.query === query ? fetched : null;
+  const data = state?.series ?? NO_SERIES;
+  const missing = state?.missing ?? NO_SYMBOLS;
+  const unknown = state?.unknown ?? NO_SYMBOLS;
+  const error = state?.error ?? null;
+  const loading = query !== "" && state === null;
+
+  const bySymbol = useMemo(() => new Map(data.map((row) => [row.symbol, row])), [data]);
+  const primary = bySymbol.get(symbols[0] ?? "") ?? data[0] ?? null;
+
+  // Overlays are trimmed to the sessions the primary symbol actually traded, so a
+  // younger listing draws from where both histories exist instead of from zero.
+  const overlays: ChartOverlay[] = useMemo(() => {
+    if (!primary) return [];
+    const dates = clampRange(primary.candles, settings.range).map((candle) => candle.trading_date);
+    return symbols
+      .slice(1)
+      .map((symbol) => {
+        const row = bySymbol.get(symbol);
+        return {
+          symbol,
+          points: row ? alignOverlay(dates, row.candles) : [],
+        };
+      })
+      // A symbol with no session in common with the primary has nothing to draw.
+      .filter((overlay) => overlay.points.length > 1);
+  }, [bySymbol, primary, settings.range, symbols]);
+
+  const patch = (next: Partial<ChartSettings>) =>
+    setStoredSettings({ ...settings, ...next } satisfies ChartSettings);
+  const patchStudies = (key: keyof ChartStudies) =>
+    setStoredSettings({
+      ...settings,
+      studies: { ...settings.studies, [key]: !settings.studies[key] },
+    } satisfies ChartSettings);
+
+  function addSymbol(value: string) {
+    const symbol = value.trim().toUpperCase();
+    if (!symbol) return;
+    if (!isSymbolToken(symbol)) {
+      setNotice("Use a plain NSE ticker (letters, digits, & . _ -).");
+      return;
+    }
+    if (symbols.includes(symbol)) {
+      setNotice(`${symbol} is already on the chart.`);
+      return;
+    }
+    if (symbols.length >= MAX_SYMBOLS) {
+      setNotice(`Layouts hold up to ${MAX_SYMBOLS} symbols — remove one first.`);
+      return;
+    }
+    setNotice(null);
+    setSymbols((current) => [...current, symbol]);
+    setDraft("");
+  }
+
+  function removeSymbol(symbol: string) {
+    setSymbols((current) => current.filter((item) => item !== symbol));
+  }
+
+  function saveLayout() {
+    const name = layoutName.trim() || symbols.join(" · ").slice(0, 40);
+    if (!symbols.length) {
+      setNotice("Add a symbol before saving a layout.");
+      return;
+    }
+    const entry: ChartLayout = { id: localId("layout"), name, symbols, settings };
+    setStoredLayouts([entry, ...layouts.filter((item) => item.name !== name)].slice(0, 20));
+    setLayoutName("");
+    setNotice(hydrated ? `Saved “${name}” in this browser.` : "Saved for this session only — localStorage is unavailable.");
+  }
+
+  function applyLayout(layout: ChartLayout) {
+    setSymbols(layout.symbols);
+    setStoredSettings(layout.settings);
+    setNotice(`Loaded “${layout.name}”.`);
+  }
+
+  function importLayouts(file: File) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = normaliseLayouts(JSON.parse(String(reader.result)));
+        if (!parsed.length) {
+          setNotice("That file has no readable chart layouts.");
+          return;
+        }
+        const merged = [...parsed, ...layouts.filter((item) => !parsed.some((p) => p.id === item.id))].slice(0, 20);
+        setStoredLayouts(merged);
+        setNotice(`Imported ${parsed.length} layout(s).`);
+      } catch {
+        setNotice("Could not parse that file as a layout export.");
+      }
+    };
+    reader.onerror = () => setNotice("Could not read that file.");
+    reader.readAsText(file);
+  }
+
+  const loaded = primary?.candles.length ?? 0;
+  const total = containerHeight(height, settings.studies);
+
+  return (
+    <Panel
+      title={title}
+      subtitle={
+        primary
+          ? `${primary.company} · ${loaded} sessions stored (${primary.candles[0]?.trading_date} → ${
+              primary.candles[loaded - 1]?.trading_date
+            })`
+          : "Draws the pipeline's own OHLCV from data/prices — no TradingView request"
+      }
+      actions={
+        <>
+          <a
+            href={tvSymbolUrl(primary?.symbol ?? symbols[0] ?? "RELIANCE")}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="rounded border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground"
+          >
+            Draw on TradingView
+          </a>
+          <Link
+            href="/chart"
+            className="rounded border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground"
+          >
+            Full workspace
+          </Link>
+        </>
+      }
+      bodyClassName="space-y-3"
+    >
+      {/* symbol rail */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {symbols.map((symbol, index) => (
+          <span
+            key={symbol}
+            className={cn(
+              "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium",
+              index === 0
+                ? "border-[var(--brand)]/50 bg-[var(--brand)]/10 text-foreground"
+                : "border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]",
+            )}
+          >
+            {index > 0 && (
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{
+                  background:
+                    OVERLAY_COLORS[
+                      Math.max(0, overlays.findIndex((overlay) => overlay.symbol === symbol)) %
+                        OVERLAY_COLORS.length
+                    ],
+                }}
+              />
+            )}
+            {symbol}
+            {index === 0 && (
+              <span className="text-[10px] text-[var(--muted-foreground)]">primary</span>
+            )}
+            <button
+              type="button"
+              onClick={() => removeSymbol(symbol)}
+              aria-label={`Remove ${symbol}`}
+              className="text-[var(--muted-foreground)] hover:text-[var(--down)]"
+            >
+              <X className="size-3" />
+            </button>
+          </span>
+        ))}
+        <span className="inline-flex items-center gap-1">
+          <input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                addSymbol(draft);
+              }
+            }}
+            placeholder="+ add symbol"
+            aria-label="Add a symbol to the chart"
+            className="w-28 rounded border border-[var(--input)] bg-[var(--secondary)] px-2 py-1 text-[11px] outline-none focus:border-[var(--brand)]"
+          />
+          <button
+            type="button"
+            onClick={() => addSymbol(draft)}
+            aria-label="Add symbol"
+            className="rounded border border-[var(--border)] px-1.5 py-1 text-[11px] hover:border-[var(--brand)]"
+          >
+            <Plus className="size-3" />
+          </button>
+        </span>
+      </div>
+
+      {/* toolbar */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex items-center gap-1">
+          {CHART_TYPES.map((type) => (
+            <ToolButton
+              key={type}
+              active={settings.type === type}
+              onClick={() => patch({ type })}
+            >
+              {TYPE_LABELS[type]}
+            </ToolButton>
+          ))}
+        </div>
+        <div className="flex items-center gap-1">
+          {RANGES.map((range) => (
+            <ToolButton
+              key={range.key}
+              active={settings.range === range.key}
+              onClick={() => patch({ range: range.key })}
+              title={`${range.sessions === Number.MAX_SAFE_INTEGER ? "All stored" : range.sessions} sessions`}
+            >
+              {range.label}
+            </ToolButton>
+          ))}
+          <ToolButton active={settings.log} onClick={() => patch({ log: !settings.log })} title="Logarithmic price axis">
+            Log
+          </ToolButton>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {(Object.keys(STUDY_LABELS) as (keyof ChartStudies)[]).map((study) => (
+            <ToolButton
+              key={study}
+              active={settings.studies[study]}
+              onClick={() => patchStudies(study)}
+            >
+              {STUDY_LABELS[study]}
+            </ToolButton>
+          ))}
+        </div>
+      </div>
+
+      {error && (
+        <p className="text-xs text-[var(--down)]">
+          /api/candles failed: {error}. Check that data/prices/*.csv exists (jobs.update_prices).
+        </p>
+      )}
+      {!error && missing.length > 0 && (
+        <p className="text-xs text-amber-400">
+          No stored price rows for {missing.join(", ")} — the symbol is in the master but its history
+          has not been fetched (jobs.update_prices).
+        </p>
+      )}
+      {!error && unknown.length > 0 && (
+        <p className="text-xs text-amber-400">
+          {unknown.join(", ")} is not in the stock master (data/stocks.csv) — refresh it with
+          jobs.update_market_data, or check the ticker.
+        </p>
+      )}
+      {notice && <p className="text-xs text-[var(--muted-foreground)]">{notice}</p>}
+
+      {loading && data.length === 0 ? (
+        <div style={{ height: total }} className="flex items-center justify-center rounded border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+          Reading sessions from the store…
+        </div>
+      ) : symbols.length === 0 ? (
+        <div style={{ height: total }} className="flex flex-col items-center justify-center gap-1 rounded border border-[var(--border)] text-center text-xs text-[var(--muted-foreground)]">
+          <span>Type a ticker above to start a chart.</span>
+          <Link href="/chart" className="text-[var(--brand)] hover:underline">
+            Open the chart workspace
+          </Link>
+        </div>
+      ) : data.length === 0 ? (
+        <div style={{ height: total }} className="flex items-center justify-center rounded border border-[var(--border)] px-4 text-center text-xs text-[var(--muted-foreground)]">
+          Nothing to draw yet — the note above says which job fills the gap.
+        </div>
+      ) : (
+        <CandleChart
+          candles={primary?.candles ?? []}
+          settings={settings}
+          overlays={overlays}
+          height={height}
+        />
+      )}
+
+      {overlays.length > 0 && (
+        <p className="text-[11px] text-[var(--muted-foreground)]">
+          Compare lines are percent change since the first session in view and sit in the lower part
+          of the price pane on their own scale — hover the chart to read each one in the legend.
+        </p>
+      )}
+
+      {showLayouts && (
+        <div className="grid gap-3 border-t border-[var(--border)] pt-3 md:grid-cols-[minmax(0,1fr)_auto]">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                value={layoutName}
+                onChange={(event) => setLayoutName(event.target.value)}
+                maxLength={40}
+                placeholder="layout name (e.g. IT + banks, 6M)"
+                aria-label="Layout name"
+                className="w-56 rounded border border-[var(--input)] bg-[var(--secondary)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--brand)]"
+              />
+              <button
+                type="button"
+                onClick={saveLayout}
+                className="inline-flex items-center gap-1.5 rounded bg-[var(--brand)] px-3 py-1.5 text-xs font-medium text-white"
+              >
+                <Bookmark className="size-3.5" />
+                Save layout
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadJson("market-pulse-chart-layouts.json", layouts)}
+                disabled={layouts.length === 0}
+                className="inline-flex items-center gap-1.5 rounded border border-[var(--border)] px-2 py-1.5 text-[11px] text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground disabled:opacity-50"
+              >
+                <Download className="size-3.5" />
+                Export
+              </button>
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded border border-[var(--border)] px-2 py-1.5 text-[11px] text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground"
+              >
+                <FileUp className="size-3.5" />
+                Import
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="application/json"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) importLayouts(file);
+                  event.target.value = "";
+                }}
+              />
+            </div>
+            <p className="text-[11px] text-[var(--muted-foreground)]">
+              Layouts keep the symbol set, chart type, range and studies. They live in this browser
+              only — export to move them to another device.
+            </p>
+          </div>
+
+          <ul className="space-y-1 md:w-80">
+            {layouts.length === 0 && (
+              <li className="text-[11px] text-[var(--muted-foreground)]">No saved layouts yet.</li>
+            )}
+            {layouts.map((layout) => (
+              <li
+                key={layout.id}
+                className="flex items-center justify-between gap-2 rounded border border-[var(--border)] px-2 py-1 text-[11px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => applyLayout(layout)}
+                  className="min-w-0 flex-1 truncate text-left hover:text-[var(--brand)]"
+                  title={`${layout.symbols.join(", ")} · ${layout.settings.type} ${layout.settings.range}`}
+                >
+                  <span className="font-medium">{layout.name}</span>
+                  <span className="ml-2 text-[var(--muted-foreground)]">
+                    {layout.symbols.length} symbol{layout.symbols.length === 1 ? "" : "s"} ·{" "}
+                    {layout.settings.range}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStoredLayouts(layouts.filter((item) => item.id !== layout.id))}
+                  aria-label={`Delete ${layout.name}`}
+                  className="text-[var(--muted-foreground)] hover:text-[var(--down)]"
+                >
+                  <X className="size-3" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Panel>
+  );
+}

@@ -1,9 +1,10 @@
 # Market Intelligence — frontend
 
 Next.js 16 (App Router, Turbopack) UI for the Market Intelligence pipeline.
-It reads the CSV store in `../data` on the server and layers NSE intelligence
-around TradingView's own widgets. See the [repo README](../README.md) for the
-pipeline and roadmap.
+It reads the CSV store in `../data` on the server, charts those rows with its own
+`lightweight-charts` engine, and layers NSE intelligence on top. TradingView
+widgets stay for live ticks, intraday bars and drawing tools. See the
+[repo README](../README.md) for the pipeline and roadmap.
 
 ## Run it
 
@@ -32,6 +33,7 @@ app/
   globals.css          palette tokens (#131722 / #1e222d / #2962ff / #26a69a / #ef5350)
                        and .panel / .mi-table / .mi-label utilities
   page.tsx             market overview (breadth, sector heat, movers, news, tape)
+  chart/               in-house chart workspace (?symbol=&compare= deep links)
   stocks/              directory board + [symbol] detail page
   watchlist/           browser-local watchlists
   portfolio/           holdings book, P&L, allocation
@@ -41,9 +43,13 @@ app/
   api/research/        grounding + LLM call + local digest fallback
   api/symbols/         symbol lookup for the nav search
   api/status/          freshness payload for the top-bar chip
+  api/candles/         batch OHLCV for the chart (validated tokens, no-store)
   status/              data-store diagnostics page
 components/
   shell/               nav rail, top bar, index strip, symbol search
+  candle-chart.tsx     lightweight-charts renderer: price series + studies,
+                       volume/RSI/MACD panes, compare lines, crosshair legend
+  chart-workspace.tsx  symbol rail, toolbar, ranges, saved layouts (export/import)
   trading-view.tsx     embed-widget wrappers (chart, gauge, symbol info, tape,
                        events, mini strip) + inline fallbacks
   fundamentals.tsx     valuation panel, estimate-vs-actual earnings history,
@@ -57,6 +63,11 @@ lib/
                        quotes, candles, news+analyses, fundamentals, earnings,
                        status/freshness
   market.ts            pure aggregations: sector stats, breadth, spikes, digest
+  chart.ts             chart state model: types, session-based ranges, study
+                       labels, symbol-token validation, settings/layout
+                       normalisation, pane-height math
+  indicators.ts        SMA/EMA (SMA-seeded)/RSI (Wilder)/MACD 12·26·9/
+                       Bollinger 20·2 — index-aligned, null warm-ups, pure
   alerts.ts            rule model + evaluateAlerts() against the snapshot,
                        including results_beat/results_miss vs estimates
                        (mirrored in backend/services/alerts for delivery)
@@ -81,16 +92,30 @@ lib/
 - Dates in server-rendered HTML use the ISO-string helpers in `lib/format.ts`
   (`formatDayLabel`, `formatDayShort`) rather than locale formatting, which
   can differ between Node and the browser.
-- **Charts are TradingView's.** Prefer `components/trading-view.tsx` widgets
-  with `NSE:` symbols; keep the local SVG/Recharts fallbacks so the page is
-  still useful offline or when s3.tradingview.com is blocked.
+- **Daily charting is ours; TradingView is for what the store can't do.**
+  `/chart` and the stock-page panel render `data/prices/*.csv` through
+  `/api/candles` with `lightweight-charts` — never a TradingView request. The
+  library is DOM-only, so it is imported *inside* `useEffect` and no chart code
+  runs during SSR; the server render stays a deterministic shell. Ranges are
+  session counts, so nothing reads a clock. Keep the `components/trading-view.tsx`
+  widgets (advanced chart, gauge, symbol strip) for live ticks, intraday
+  timeframes and drawing tools, and keep the local SVG/Recharts sparkline
+  fallbacks so boards still work when s3.tradingview.com is blocked.
+- **Chart honesty.** A ticker with no stored history is named in the UI with the
+  job that fixes it (`jobs.update_prices` for a known symbol with no rows,
+  `jobs.update_market_data` for one outside the stock master), an empty chart
+  says so rather than showing a blank frame, compare lines are labelled as
+  percent-change-since-first-session rather than a price axis, and saved layouts
+  are labelled "this browser only — export to move them".
+  Studies are computed client-side from exactly the rows the pipeline wrote.
 - **Depth is optional, and says so.** `fundamentals.csv`, `earnings.csv` and
   `news/analyses.csv` may legitimately be absent. Panels render an empty state
   that names the job to run (`jobs.update_fundamentals`, `jobs.classify_news`)
   and a missing number renders as `—`, never `0`; `/status` reports depth as its
   own verdict so a missing snapshot does not mark the price store stale.
 - **User data stays in the browser** until the Supabase phase: watchlists,
-  holdings, alert rules and the research thread use the `mi.*.v1` keys in
+  holdings, alert rules, chart settings, saved chart layouts and the research
+  thread use the `mi.*.v1` keys in
   `lib/storage.ts`. Alert rules are the exception that proves the rule — they
   also export as `data/alerts/rules.json` (and sync to `alert_rules` when
   `NEXT_PUBLIC_SUPABASE_*` is set) so the backend worker can email fires.

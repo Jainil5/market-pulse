@@ -1,10 +1,12 @@
 # Market Intelligence
 
-A news-first stock intelligence app for Indian equities (NSE), built to sit
-*alongside* TradingView rather than replace it. The Python pipeline supplies
-daily market data and company disclosures; the Next.js app layers market
+A news-first stock intelligence app for Indian equities (NSE). The Python
+pipeline supplies daily market data and company disclosures; the Next.js app
+charts that history with its own `lightweight-charts` engine (candles, bars,
+line/area, volume, RSI, MACD, Bollinger, saved layouts) and layers market
 breadth, a stock directory, watchlists, a portfolio book, alerts and an AI
-research chat around TradingView's own chart widgets and deep links.
+research chat around it. TradingView stays in the app for what only it has —
+live ticks, intraday bars and drawing tools.
 
 > Market Intelligence displays information and model-generated analysis, **not
 > investment advice**. Predictive features ship only after leakage-safe,
@@ -50,12 +52,22 @@ research chat around TradingView's own chart widgets and deep links.
   `python -m jobs.update_status --check` turns it into a CI/cron gate.
 - Next.js 16 frontend in TradingView's dark theme, reading those CSVs
   directly (see [Frontend](#frontend-market-intelligence)):
+  - **Own charting** (`/chart`, `lightweight-charts` 5.3) — candles, bars, line
+    and area drawn from `data/prices/*.csv` through `/api/candles`, with SMA 20/50,
+    EMA 20, Bollinger 20·2, a volume pane, RSI 14 and MACD 12·26·9 in their own
+    panes, a logarithmic axis, up to 12 symbols compared as percent-change lines,
+    a crosshair OHLCV readout, session-based ranges (1M/3M/6M/1Y/Max) and saved
+    layouts (export/import JSON). Studies are computed in the browser from the
+    same rows the pipeline wrote — indicator maths in `lib/indicators.ts` is
+    cross-checked against an independent implementation.
   - **TradingView chart widgets** — advanced chart, technical-analysis gauge,
     symbol info, ticker tape, events and mini-symbol strips, all on `NSE:`
-    symbols, with a Recharts fallback when the widgets can't load.
+    symbols, with a Recharts fallback when the widgets can't load. Kept for live
+    ticks, intraday timeframes and drawing tools, which the CSV store does not have.
   - **Stock directory** — searchable board with sector chips, sortable
     quotes table, sparklines, volume-spike flags, movers/most-traded panels.
-  - **Stock detail pages** — snapshot tiles, live TradingView strip and chart,
+  - **Stock detail pages** — snapshot tiles, our own chart for the stored
+    sessions plus TradingView's advanced chart and live strip,
     fundamentals panel (valuation, quality, cash) with the quarter-by-quarter
     estimate-vs-actual table, disclosures for that symbol, sector peers,
     52-week/volume sheet, and one-click alert shortcuts.
@@ -90,10 +102,12 @@ research chat around TradingView's own chart widgets and deep links.
   the others as not built rather than silently dropping them).
 - Intraday alert ticks — delivery today follows the daily close, so minute-level
   triggers still belong in TradingView's own alerts.
-- Our own charting instead of an embed — candlesticks from the CSV store
-  (`lightweight-charts`), saved layouts and multi-pane indicators. Until then
-  every chart is TradingView's widget, which is why the app is a companion to it
-  rather than a replacement.
+- Intraday and multi-timeframe charts — the store holds one row per session, so
+  the in-house chart is daily-only until a bar-level feed lands; TradingView's
+  widget covers intraday in the meantime.
+- Server-side studies and cross-device layouts — indicators are computed in the
+  browser and layouts live in `localStorage`; exporting/importing JSON is the
+  bridge until they move to the database phase.
 - News summaries with provenance (the event read ships; per-story abstracts don't).
 - Supabase migration from the CSV store (schema + `--sync` already built).
 - Probability forecasts — experimental until robustly validated.
@@ -111,9 +125,10 @@ fetch -> validate ----------->  stocks.csv                reads CSVs directly
                                 prices/{id}_{name}.csv --> overview / stocks /
                                 fundamentals.csv            detail / watchlist /
                                 earnings.csv                portfolio / news /
-                                news/articles.csv           alerts / research
-                                news/analyses.csv         + TradingView widgets
-                                status.json
+                                news/articles.csv           alerts / research /
+                                news/analyses.csv           chart (via /api/candles)
+                                status.json               + TradingView widgets
+                                                          for live ticks & drawings
 ```
 
 The app is intentionally CSV-first: the pipeline owns ingestion and
@@ -142,14 +157,19 @@ backend/           Python 3.11 pipeline (jobs/scripts, no HTTP API)
                    alerts: rules, engine, board, templates, delivery, recipients
   db/              Supabase client + CSV->Supabase sync
   tests/           pytest suite (network mocked)
-frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts
-  app/             pages (below) + api/research + api/symbols + api/status
+frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts +
+                   lightweight-charts
+  app/             pages (below) + api/research + api/symbols + api/status +
+                   api/candles
   components/      shell (nav rail, top bar, index strip, symbol search),
                    boards (stock/news/watchlist/portfolio/alert/research),
+                   candle-chart.tsx + chart-workspace.tsx (in-house charting),
                    fundamentals panel + earnings history,
                    trading-view widgets, ui primitives
-  lib/             csv-store reader, market aggregations, alerts + portfolio
-                   math, freshness view, TradingView helpers, localStorage hooks,
+  lib/             csv-store reader, chart.ts (settings/ranges/layouts),
+                   indicators.ts (SMA/EMA/RSI/MACD/Bollinger), market
+                   aggregations, alerts + portfolio math, freshness view,
+                   TradingView helpers, localStorage hooks,
                    optional Supabase client, formatters
 supabase/          SQL migrations + setup guide (apply manually)
 docs/              design specs
@@ -166,7 +186,8 @@ server and renders the intelligence layer. No database, no backend API process.
 |---|---|
 | `/` | Market overview: session tiles, advance/decline breadth, sector heat, top gainers/losers, volume spikes, newest disclosures, index tape, events calendar. |
 | `/stocks` | Stock directory: search, sector chips, sortable quotes table with sparklines and spike flags, biggest movers / most-traded panels, plus a link to TradingView's own screener. |
-| `/stocks/[symbol]` | Detail page: snapshot tiles, TradingView symbol strip + advanced chart (Recharts fallback), fundamentals panel and estimate-vs-actual earnings history, per-symbol disclosures, sector peers, news timeline, technical gauge, alert shortcuts. |
+| `/stocks/[symbol]` | Detail page: snapshot tiles, our own chart for the stored sessions, TradingView symbol strip + advanced chart (Recharts fallback), fundamentals panel and estimate-vs-actual earnings history, per-symbol disclosures, sector peers, news timeline, technical gauge, alert shortcuts. |
+| `/chart` | In-house chart workspace: symbol rail (up to 12), chart type, session ranges, studies, log axis, compare lines, crosshair readout, saved layouts with export/import. Deep-linkable via `?symbol=&compare=`. |
 | `/watchlist` | Multiple watchlists with news counts, alert links, seed-from-gainers, export. |
 | `/portfolio` | Holdings book with last-close valuation, overall/day P&L, weight and sector-exposure bars. |
 | `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method, relevance and event type, with paging and a classifier read of the corpus (event mix, P4+ stories). |
@@ -176,20 +197,43 @@ server and renders the intelligence layer. No database, no backend API process.
 | `/api/research` | Server route that builds grounding, calls the LLM when configured, returns `{mode, reply, citations}`. |
 | `/api/symbols` | Symbol lookup used by the nav search. |
 | `/api/status` | Freshness report for the top-bar chip (the shell reads no data itself). |
+| `/api/candles` | Batch OHLCV for the chart: `?symbols=RELIANCE,TCS&days=1600`, validated ticker tokens, `{ok, series, missing, unknown}` with `no-store` — `missing` is a known symbol with no price rows, `unknown` a ticker outside the stock master. |
 
-**Positioning vs. TradingView.** Charts, technical ratings, symbol pages and
-market watch are TradingView's own embeddable widgets (`NSE:` prefixed), and
-every stock page deep-links into the user's TradingView layout. Market
-Intelligence contributes what TradingView does not do for Indian
+**Charting.** `/chart` draws the pipeline's own rows: `lib/csv-store.ts` reads
+`data/prices/*.csv`, `/api/candles` returns the full stored history per symbol
+once, and `components/candle-chart.tsx` renders it with `lightweight-charts`.
+Ranges are counts of sessions (1M = 22, 3M = 66, 6M = 126, 1Y = 250, Max =
+everything stored) rather than calendar spans, so switching 1M/3M/6M/1Y never
+refetches and the server render never reads a clock. Studies — SMA 20/50,
+EMA 20, Bollinger 20·2, volume, RSI 14, MACD 12·26·9 — are computed in
+`lib/indicators.ts` (index-aligned, `null` warm-ups, Wilder RSI, SMA-seeded EMA,
+signal line on the non-null MACD subsequence) and cross-checked against an
+independent implementation. Volume/RSI/MACD get their own panes; the container
+grows by 96px + 8px separator per pane so the price pane keeps the height asked
+for. Comparing symbols plots each as a percent-change line since the first
+session in view on its own hidden scale, and the crosshair legend reads the
+values. Chart settings and saved layouts persist in `localStorage`
+(`mi.chart.settings.v1`, `mi.chart.layouts.v1`) and export/import as JSON. The
+library is imported inside an effect, so it never runs during SSR.
+
+**Positioning vs. TradingView.** Charting is now ours: every candle, study and
+comparison on `/chart` and on the stock pages comes from our own CSV store, so
+the app's central view no longer depends on an embed. TradingView keeps the
+pieces we cannot serve from daily CSVs — live ticks, intraday timeframes, its
+indicator library and drawing tools — so its advanced chart, technical gauge,
+symbol strip and deep links stay on the stock pages as the optional "deeper"
+view. Market Intelligence contributes what TradingView does not do for Indian
 disclosures here: the stock master, the news/filings corpus, the mapping of a
 story to its symbols, the event read over that corpus, estimate-vs-actual EPS for
 results day, alert rules evaluated against all of it, the portfolio book, and a
 research assistant grounded in the local data.
 
 **Where state lives.** Prices, news and the stock master come from the server
-(CSVs). Watchlists, portfolio holdings, alert rules and the research thread are
-stored in the browser under `mi.*.v1` localStorage keys. Alert rules are the one
-piece that can also live in Supabase: apply migration 004, set the two
+(CSVs). Watchlists, portfolio holdings, alert rules, chart settings, saved chart
+layouts and the research thread are stored in the browser under `mi.*.v1`
+localStorage keys — chart layouts export/import as JSON so they can move between
+devices. Alert rules are the one piece that can also live in Supabase: apply
+migration 004, set the two
 `NEXT_PUBLIC_SUPABASE_*` vars, and `/alerts` offers magic-link sign-in plus
 push/pull so the worker sees the same rules from any device.
 
@@ -465,7 +509,7 @@ worker in Phase 3).
 | 5 | Digests & notifications | ✅ `jobs.send_digest` — per-session board to email, deduped per owner |
 | 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
 | 7 | Prediction research (walk-forward eval, calibration) | gated on data quality |
-| 8 | Own charting layer — `lightweight-charts` candlesticks from the CSV store, saved layouts, multi-pane indicators | planned (charts are TradingView embeds until then) |
+| 8 | Own charting layer — `lightweight-charts` candlesticks from the CSV store, saved layouts, multi-pane indicators | ✅ `/chart` + `/api/candles`: candles/bars/line/area, SMA/EMA/Bollinger, volume + RSI + MACD panes, log axis, compare mode, browser-saved layouts with export/import (intraday and drawings still TradingView's) |
 
 Full product spec and design decisions:
 [`docs/superpowers/specs/`](docs/superpowers/specs/).

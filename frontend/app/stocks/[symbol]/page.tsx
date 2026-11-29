@@ -8,6 +8,7 @@ import {
   Gauge,
   Newspaper,
 } from "lucide-react";
+import { ChartWorkspace } from "@/components/chart-workspace";
 import { EarningsHistory, FundamentalsPanel } from "@/components/fundamentals";
 import { SymbolNews } from "@/components/news-board";
 import { MiniQuoteList } from "@/components/quotes-table";
@@ -186,9 +187,16 @@ export default async function StockDetailPage({ params }: PageProps) {
         />
       </Panel>
 
+      <ChartWorkspace
+        key={stock.symbol}
+        initialSymbols={[stock.symbol]}
+        height={430}
+        showLayouts={false}
+      />
+
       <Panel
-        title="Chart"
-        subtitle="TradingView advanced chart — indicators, drawing tools and layouts stay theirs"
+        title="TradingView advanced chart"
+        subtitle="Live ticks, drawing tools and their indicator library — optional; the chart above runs on our own store"
         bodyClassName="p-0"
       >
         <AdvancedChart
