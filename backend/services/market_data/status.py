@@ -22,9 +22,13 @@ from config import (
     EARNINGS_FILE,
     FUNDAMENTALS_FILE,
     FUNDAMENTALS_MAX_AGE_DAYS,
+    MODELS_FILE,
     NEWS_ANALYSIS_FILE,
     NEWS_FILE,
     PRICE_DIR,
+    RESEARCH_DIR,
+    SIGNALS_FILE,
+    SIGNALS_MAX_AGE_DAYS,
     STOCKS_FILE,
 )
 
@@ -323,6 +327,101 @@ def scan_fundamentals(
     return report
 
 
+def _json_object(value: object) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def scan_research(
+    research_dir: Path = RESEARCH_DIR,
+    *,
+    now: datetime | None = None,
+    max_signal_age_days: float = SIGNALS_MAX_AGE_DAYS,
+) -> dict[str, Any]:
+    """What the prediction research actually concluded, straight from data/research.
+
+    The difference between ``ran: False`` and ``ran: True, validated: []`` matters to
+    the UI: one means the job has never run, the other means it ran and found nothing
+    worth publishing. Both are reported, neither is hidden.
+    """
+    # File names come from config so the job and this reader cannot drift apart.
+    models_path = Path(research_dir) / MODELS_FILE.name
+    signals_path = Path(research_dir) / SIGNALS_FILE.name
+    report: dict[str, Any] = {
+        "dir": str(research_dir),
+        "models_file": str(models_path),
+        "signals_file": str(signals_path),
+        "ran": models_path.exists(),
+        "evaluated_at": None,
+        "models": 0,
+        "horizons": [],
+        "verdicts": {},
+        "validated": [],
+        "best": None,
+        "gate": {},
+        "panel": {},
+        "signals": 0,
+        "signals_as_of": None,
+        "signals_age_days": None,
+        "signals_stale": False,
+        "max_signal_age_days": max_signal_age_days,
+    }
+    if models_path.exists():
+        frame = pd.read_csv(models_path)
+        if not frame.empty:
+            report["models"] = int(len(frame))
+            report["verdicts"] = {
+                str(key): int(value) for key, value in frame["verdict"].value_counts().items()
+            }
+            report["validated"] = [
+                f"{row['model']}@{int(row['horizon'])}"
+                for _, row in frame.iterrows()
+                if row["verdict"] == "validated"
+            ]
+            report["horizons"] = sorted({int(value) for value in frame["horizon"]})
+            report["evaluated_at"] = str(frame["evaluated_at"].dropna().max())[:19]
+            report["gate"] = _json_object(frame["gate"].iloc[0])
+            report["panel"] = _json_object(frame["panel"].iloc[0])
+            scored = frame[frame["verdict"] != "baseline"].copy()
+            if not scored.empty and scored["ic_mean"].notna().any():
+                top = scored.loc[scored["ic_mean"].idxmax()]
+                report["best"] = {
+                    "model": str(top["model"]),
+                    "horizon": int(top["horizon"]),
+                    "verdict": str(top["verdict"]),
+                    "ic_mean": None if pd.isna(top["ic_mean"]) else float(top["ic_mean"]),
+                    "ic_tstat": None if pd.isna(top["ic_tstat"]) else float(top["ic_tstat"]),
+                    "hit_rate": None if pd.isna(top["hit_rate"]) else float(top["hit_rate"]),
+                    "baseline_hit_rate": (
+                        None
+                        if pd.isna(top["baseline_hit_rate"])
+                        else float(top["baseline_hit_rate"])
+                    ),
+                    "failed_criteria": str(top["failed_criteria"] or ""),
+                }
+
+    if signals_path.exists():
+        signals = pd.read_csv(signals_path)
+        report["signals"] = int(len(signals))
+        if not signals.empty and signals["as_of"].notna().any():
+            newest = str(signals["as_of"].dropna().max())[:10]
+            report["signals_as_of"] = newest
+            stamp = pd.to_datetime(newest, errors="coerce")
+            if pd.notna(stamp):
+                reference = (now or datetime.now(UTC)).date()
+                age = (reference - stamp.date()).days
+                report["signals_age_days"] = int(age)
+                report["signals_stale"] = age > max_signal_age_days
+    return report
+
+
 def build_status(
     *,
     stocks_file: Path = STOCKS_FILE,
@@ -331,6 +430,7 @@ def build_status(
     fundamentals_file: Path = FUNDAMENTALS_FILE,
     earnings_file: Path = EARNINGS_FILE,
     analyses_file: Path = NEWS_ANALYSIS_FILE,
+    research_dir: Path = RESEARCH_DIR,
     previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Full rescan of the CSV store, keeping the previous run history."""
@@ -346,6 +446,7 @@ def build_status(
             Path(fundamentals_file), Path(earnings_file), stocks
         ),
         "analyses": scan_analyses(Path(analyses_file)),
+        "research": scan_research(Path(research_dir)),
         "jobs": (previous or {}).get("jobs", {}),
         "run_log": (previous or {}).get("run_log", []),
     }
@@ -368,6 +469,7 @@ def update_status(
     fundamentals_file: Path = FUNDAMENTALS_FILE,
     earnings_file: Path = EARNINGS_FILE,
     analyses_file: Path = NEWS_ANALYSIS_FILE,
+    research_dir: Path = RESEARCH_DIR,
 ) -> dict[str, Any]:
     """Rescan, merge this run's summaries into ``jobs``/``run_log``, write atomically.
 
@@ -380,6 +482,7 @@ def update_status(
         fundamentals_file=fundamentals_file,
         earnings_file=earnings_file,
         analyses_file=analyses_file,
+        research_dir=research_dir,
         previous=read_status(path),
     )
     jobs = dict(status["jobs"])
@@ -438,6 +541,7 @@ def freshness_problems(
     min_coverage_pct: float = 100.0,
     min_fundamentals_pct: float | None = None,
     max_fundamentals_age_days: float | None = None,
+    max_signals_age_days: float | None = None,
     now: datetime | None = None,
 ) -> list[str]:
     """Human-readable reasons the data store should be considered unhealthy."""
@@ -504,4 +608,19 @@ def freshness_problems(
                         "fundamentals are "
                         f"{age_days:.1f}d old (limit {max_fundamentals_age_days}d)"
                     )
+
+    # Prediction research is opt-in too: a store where it never ran is still a working
+    # store. Once asked for, "no validated signals" is a result, not an error — only a
+    # missing or stale signals file is worth naming.
+    if max_signals_age_days is not None:
+        research = status.get("research", {})
+        if not research.get("ran"):
+            problems.append("prediction research has not run (jobs.evaluate_predictions)")
+        elif research.get("validated") and not research.get("signals"):
+            problems.append("validated models exist but signals.csv is empty — re-run the job")
+        elif research.get("signals") and research.get("signals_stale"):
+            problems.append(
+                f"signals are {research.get('signals_age_days')}d old"
+                f" (limit {max_signals_age_days}d)"
+            )
     return problems

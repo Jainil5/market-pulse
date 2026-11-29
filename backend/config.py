@@ -113,6 +113,51 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "")
 
 # ---------------------------------------------------------------------------
+# Prediction research (jobs.evaluate_predictions) — CSV store in data/research/
+# ---------------------------------------------------------------------------
+# Walk-forward, leakage-safe evaluation only. Nothing here is a trading signal
+# until the pre-registered gate below says so; the gate is deliberately strict
+# and its thresholds are part of the model registry, not tuned per run.
+RESEARCH_DIR = DATA_DIR / "research"
+# Model registry + verdicts (one row per spec x horizon).
+MODELS_FILE = RESEARCH_DIR / "models.csv"
+# Per-fold out-of-sample evidence.
+WALKFORWARD_FILE = RESEARCH_DIR / "walkforward.csv"
+# Predicted-probability bins vs realised frequency.
+CALIBRATION_FILE = RESEARCH_DIR / "calibration.csv"
+# Current-session forecasts — written only for specs that passed the gate.
+SIGNALS_FILE = RESEARCH_DIR / "signals.csv"
+# Forward horizons to evaluate, in trading sessions.
+PREDICTION_HORIZONS = tuple(
+    int(value) for value in os.getenv("PREDICTION_HORIZONS", "5,20").split(",") if value.strip()
+)
+# Sessions of history a fold must train on before it is allowed to predict.
+RESEARCH_MIN_TRAIN_SESSIONS = int(os.getenv("RESEARCH_MIN_TRAIN_SESSIONS", "120"))
+# How many out-of-sample blocks the walk-forward splits the tail into.
+RESEARCH_FOLDS = int(os.getenv("RESEARCH_FOLDS", "4"))
+# Extra sessions purged between the end of training and the start of testing, on
+# top of the horizon itself: a 20-session label started one day before the test
+# window still saw training prices, so it has to be dropped too.
+RESEARCH_EMBARGO_SESSIONS = int(os.getenv("RESEARCH_EMBARGO_SESSIONS", "5"))
+# Rows a fold needs at minimum to count.
+RESEARCH_MIN_TEST_ROWS = int(os.getenv("RESEARCH_MIN_TEST_ROWS", "200"))
+# --- the gate: every one of these must hold for a spec to be "validated" ------
+GATE_MIN_FOLDS = int(os.getenv("GATE_MIN_FOLDS", "3"))
+# Mean per-date rank information coefficient.
+GATE_MIN_IC = float(os.getenv("GATE_MIN_IC", "0.03"))
+# ...and its t-stat across folds' test dates (dates, not rows: rows are correlated).
+GATE_MIN_IC_TSTAT = float(os.getenv("GATE_MIN_IC_TSTAT", "2.5"))
+# Hit rate must beat the always-predict-the-majority-class baseline by this much.
+GATE_MIN_HIT_RATE_EDGE = float(os.getenv("GATE_MIN_HIT_RATE_EDGE", "0.02"))
+# Brier score must be at least this much better than the baseline's.
+GATE_MAX_BRIER_RATIO = float(os.getenv("GATE_MAX_BRIER_RATIO", "0.98"))
+# Calibration slope band (1.0 = the stated probability is the realised frequency).
+GATE_CALIBRATION_SLOPE_MIN = float(os.getenv("GATE_CALIBRATION_SLOPE_MIN", "0.6"))
+GATE_CALIBRATION_SLOPE_MAX = float(os.getenv("GATE_CALIBRATION_SLOPE_MAX", "1.4"))
+# Signals older than this are shown as stale rather than as a forecast.
+SIGNALS_MAX_AGE_DAYS = int(os.getenv("SIGNALS_MAX_AGE_DAYS", "7"))
+
+# ---------------------------------------------------------------------------
 # Supabase (optional — sync is skipped when unset)
 # ---------------------------------------------------------------------------
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")

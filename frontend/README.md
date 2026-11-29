@@ -40,11 +40,13 @@ app/
   news/                news dashboard with text/symbol/source/relevance/event filters
   alerts/              alert creation + evaluated status board + cloud sync panel
   research/            AI research chat
+  predictions/         walk-forward verdict, model registry, folds, reliability
+                       bars and published signals (?horizon=&model= deep links)
   api/research/        grounding + LLM call + local digest fallback
   api/symbols/         symbol lookup for the nav search
   api/status/          freshness payload for the top-bar chip
   api/candles/         batch OHLCV for the chart (validated tokens, no-store)
-  status/              data-store diagnostics page
+  status/              data-store diagnostics page (incl. the research verdict)
 components/
   shell/               nav rail, top bar, index strip, symbol search
   candle-chart.tsx     lightweight-charts renderer: price series + studies,
@@ -55,13 +57,15 @@ components/
   fundamentals.tsx     valuation panel, estimate-vs-actual earnings history,
                        event chips (data/fundamentals.csv + earnings.csv)
   *-board.tsx          feature boards (stock, news, watchlist, portfolio,
-                       alert-center, research-chat), cloud-sync, freshness-bar
+                       alert-center, research-chat, predictions-board),
+                       cloud-sync, freshness-bar
   ui/, ui-kit.tsx      shadcn primitives + Panel/StatTile/Sparkline/SymbolChip/Pill
                        building blocks (setup-notice.tsx has SetupNotice/EmptyState)
 lib/
   csv-store.ts         mtime-cached CSV reader (the only data access layer) —
                        quotes, candles, news+analyses, fundamentals, earnings,
-                       status/freshness
+                       status/freshness, research models/walkforward/calibration/
+                       signals
   market.ts            pure aggregations: sector stats, breadth, spikes, digest
   chart.ts             chart state model: types, session-based ranges, study
                        labels, symbol-token validation, settings/layout
@@ -73,6 +77,9 @@ lib/
                        (mirrored in backend/services/alerts for delivery)
   freshness.ts         price/news/coverage/fundamentals/event-read levels for the
                        status chip and /status verdict
+  research.ts          the gate checklist, verdict state machine (never_ran /
+                       no_data / not_validated / validated / validated_stale) and
+                       number formatting for /predictions — pure, takes `now`
   supabase.ts          optional client — returns null when env is unset
   portfolio.ts         position valuation helpers
   tradingview.ts       NSE: symbol prefixes, deep links, widget script URLs
@@ -113,6 +120,14 @@ lib/
   that names the job to run (`jobs.update_fundamentals`, `jobs.classify_news`)
   and a missing number renders as `—`, never `0`; `/status` reports depth as its
   own verdict so a missing snapshot does not mark the price store stale.
+- **Predictions are gated, and the gate is visible.** `/predictions` reads
+  `data/research/*.csv`, which only `jobs.evaluate_predictions` writes. Nothing on
+  the page may call a number a forecast: the seven pre-registered criteria are
+  drawn line by line with what each protects against, a spec's signals appear
+  only when its verdict is `validated`, and an empty `signals.csv` is described
+  as the result it is ("ran, refused") rather than as a missing step. Age
+  judgements (`SIGNALS_MAX_AGE_DAYS`) are made in the browser from the ISO date
+  in the file, never on the server.
 - **User data stays in the browser** until the Supabase phase: watchlists,
   holdings, alert rules, chart settings, saved chart layouts and the research
   thread use the `mi.*.v1` keys in

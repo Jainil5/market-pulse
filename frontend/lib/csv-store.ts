@@ -5,14 +5,21 @@ import { parse } from "csv-parse/sync";
 
 import type {
   Candle,
+  CalibrationBin,
   EarningsRow,
   Freshness,
   Fundamentals,
+  GateThresholds,
   NewsAnalysis,
   NewsArticle,
   Quote,
+  ResearchFold,
+  ResearchModel,
+  ResearchPanelShape,
+  ResearchSignal,
   StatusReport,
   Stock,
+  Verdict,
 } from "@/lib/types";
 
 /**
@@ -360,6 +367,133 @@ export async function getEarningsSnapshot(perSymbol = 4): Promise<EarningsRow[]>
 export async function getNewsAnalyses(): Promise<Map<string, NewsAnalysis>> {
   const rows = await cachedParse(path.join(DATA_DIR, "news", "analyses.csv"), parseAnalyses);
   return new Map((rows ?? []).map((row) => [row.canonicalHash, row]));
+}
+
+function jsonField<T>(value: string | undefined): T | null {
+  if (!value) return null;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return null;
+  }
+}
+
+function parseResearchModels(text: string): ResearchModel[] {
+  const rows = parse(text, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+  return rows.map((r) => ({
+    model: r.model ?? "",
+    horizon: Number(r.horizon ?? 0),
+    kind: r.kind || "unknown",
+    features: r.features || "",
+    alpha: num(r.alpha),
+    note: r.note || "",
+    folds_usable: Number(r.folds_usable ?? 0),
+    folds_total: Number(r.folds_total ?? 0),
+    test_rows: Number(r.test_rows ?? 0),
+    ic_mean: num(r.ic_mean),
+    ic_tstat: num(r.ic_tstat),
+    ic_dates: num(r.ic_dates),
+    hit_rate: num(r.hit_rate),
+    majority_rate: num(r.majority_rate),
+    up_frequency: num(r.up_frequency),
+    auc: num(r.auc),
+    brier: num(r.brier),
+    calibration_slope: num(r.calibration_slope),
+    calibration_slope_pooled: num(r.calibration_slope_pooled),
+    mae_pct: num(r.mae_pct),
+    rmse_pct: num(r.rmse_pct),
+    baseline_hit_rate: num(r.baseline_hit_rate),
+    baseline_brier: num(r.baseline_brier),
+    verdict: (r.verdict || "baseline") as Verdict,
+    failed_criteria: r.failed_criteria || "",
+    spec_hash: r.spec_hash || "",
+    gate: jsonField<GateThresholds>(r.gate),
+    panel: jsonField<ResearchPanelShape>(r.panel),
+    evaluated_at: r.evaluated_at || null,
+  }));
+}
+
+function parseResearchFolds(text: string): ResearchFold[] {
+  const rows = parse(text, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+  return rows.map((r) => ({
+    model: r.model ?? "",
+    horizon: Number(r.horizon ?? 0),
+    fold: Number(r.fold ?? 0),
+    train_start: r.train_start || "",
+    train_end: r.train_end || "",
+    test_start: r.test_start || "",
+    test_end: r.test_end || "",
+    n_train: Number(r.n_train ?? 0),
+    n_test: Number(r.n_test ?? 0),
+    dates: Number(r.dates ?? 0),
+    hit_rate: num(r.hit_rate),
+    majority_rate: num(r.majority_rate),
+    up_frequency: num(r.up_frequency),
+    ic_mean: num(r.ic_mean),
+    ic_tstat: num(r.ic_tstat),
+    auc: num(r.auc),
+    brier: num(r.brier),
+    calibration_slope: num(r.calibration_slope),
+    mean_probability: num(r.mean_probability),
+    mean_predicted_return_pct: num(r.mean_predicted_return_pct),
+    baseline_hit_rate: num(r.baseline_hit_rate),
+    baseline_brier: num(r.baseline_brier),
+  }));
+}
+
+function parseCalibration(text: string): CalibrationBin[] {
+  const rows = parse(text, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+  return rows.map((r) => ({
+    model: r.model ?? "",
+    horizon: Number(r.horizon ?? 0),
+    bin: Number(r.bin ?? 0),
+    n: Number(r.n ?? 0),
+    pred_lo: num(r.pred_lo) ?? 0,
+    pred_hi: num(r.pred_hi) ?? 0,
+    pred_mean: num(r.pred_mean) ?? 0,
+    obs_rate: num(r.obs_rate) ?? 0,
+  }));
+}
+
+function parseSignals(text: string): ResearchSignal[] {
+  const rows = parse(text, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+  return rows
+    .map((r) => ({
+      as_of: r.as_of || "",
+      symbol: (r.symbol ?? "").toUpperCase(),
+      sector: r.sector || null,
+      model: r.model || "",
+      horizon: Number(r.horizon ?? 0),
+      probability: num(r.probability) ?? 0,
+      direction: (r.direction === "down" ? "down" : "up") as ResearchSignal["direction"],
+      expected_return_pct: num(r.expected_return_pct),
+      signal_id: r.signal_id || "",
+      evaluated_at: r.evaluated_at || null,
+      ic_mean: num(r.ic_mean),
+      hit_rate: num(r.hit_rate),
+    }))
+    .filter((row) => row.symbol && row.as_of.length === 10);
+}
+
+/** One row of data/research/models.csv per (spec, horizon). Null when the job has not run. */
+export async function getResearchModels(): Promise<ResearchModel[] | null> {
+  return cachedParse(path.join(DATA_DIR, "research", "models.csv"), parseResearchModels);
+}
+
+export async function getWalkforward(): Promise<ResearchFold[] | null> {
+  return cachedParse(path.join(DATA_DIR, "research", "walkforward.csv"), parseResearchFolds);
+}
+
+export async function getCalibration(): Promise<CalibrationBin[] | null> {
+  return cachedParse(path.join(DATA_DIR, "research", "calibration.csv"), parseCalibration);
+}
+
+/**
+ * Published signals — empty array means the file exists but the gate validated
+ * nothing, which is a result rather than a missing job. Null = file absent.
+ */
+export async function getSignals(): Promise<ResearchSignal[] | null> {
+  return cachedParse(path.join(DATA_DIR, "research", "signals.csv"), parseSignals);
 }
 
 /** The pipeline's own report, when it has written one. */

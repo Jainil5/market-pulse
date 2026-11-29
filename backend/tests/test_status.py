@@ -1,4 +1,5 @@
 """Tests for the status/freshness report — filesystem only, no network."""
+import json
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
@@ -10,6 +11,7 @@ from services.market_data.status import (
     read_status,
     scan_analyses,
     scan_fundamentals,
+    scan_research,
     update_status,
 )
 
@@ -95,6 +97,7 @@ def store(tmp_path):
         "fundamentals": data / "fundamentals.csv",
         "earnings": data / "earnings.csv",
         "analyses": data / "news" / "analyses.csv",
+        "research": data / "research",
         "status": data / "status.json",
         "price": price,
     }
@@ -102,6 +105,11 @@ def store(tmp_path):
 
 def scanned(store, **overrides):
     return build_status(**_paths(store, **overrides))
+
+
+def store_status(store):
+    """Alias kept for the research checks, which read the section by name."""
+    return scanned(store)
 
 
 def _paths(store, **overrides):
@@ -113,6 +121,7 @@ def _paths(store, **overrides):
         "fundamentals_file": store["fundamentals"],
         "earnings_file": store["earnings"],
         "analyses_file": store["analyses"],
+        "research_dir": store["research"],
         **overrides,
     }
 
@@ -157,6 +166,7 @@ def test_missing_files_degrade_to_zero_coverage(tmp_path):
         news_file=tmp_path / "news" / "articles.csv",
         fundamentals_file=tmp_path / "fundamentals.csv",
         earnings_file=tmp_path / "earnings.csv",
+        research_dir=tmp_path / "research",
     )
     assert status["stocks"]["active"] == 0
     assert status["prices"]["coverage_pct"] == 0.0
@@ -382,3 +392,129 @@ def test_scan_analyses_without_a_file(tmp_path):
     report = scan_analyses(tmp_path / "missing.csv")
     assert report["rows"] == 0
     assert report["events"] == []
+
+
+def write_research(store, models_rows, signal_rows=None):
+    """Drop the four research outputs (or a subset) into the temp store."""
+    from services.research.evaluate import MODEL_COLUMNS, SIGNAL_COLUMNS
+
+    folder = store["research"]
+    folder.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(models_rows, columns=MODEL_COLUMNS).to_csv(folder / "models.csv", index=False)
+    if signal_rows is not None:
+        pd.DataFrame(signal_rows, columns=SIGNAL_COLUMNS).to_csv(
+            folder / "signals.csv", index=False
+        )
+
+
+def model_row(model="logistic_trend", horizon=20, verdict="not_validated", ic=-0.01,
+              as_of="2026-11-27", evaluated_at="2026-11-29T10:00:00+00:00",
+              failed="mean IC -0.0100 below 0.03"):
+    return {
+        "model": model, "horizon": horizon, "kind": "logistic", "features": "ret_20",
+        "alpha": 20.0, "note": "Momentum and trend only.", "folds_usable": 4,
+        "folds_total": 4, "test_rows": 24000, "ic_mean": ic, "ic_tstat": -1.0, "ic_dates": 120,
+        "hit_rate": 0.49, "majority_rate": 0.52, "up_frequency": 0.48, "auc": 0.5,
+        "brier": 0.26, "calibration_slope": 0.2, "calibration_slope_pooled": 0.1,
+        "mae_pct": None, "rmse_pct": None, "baseline_hit_rate": 0.52, "baseline_brier": 0.25,
+        "verdict": verdict, "failed_criteria": failed if verdict != "validated" else "",
+        "spec_hash": "abc123",
+        "gate": json.dumps({"min_folds": 3, "min_ic": 0.03}),
+        "panel": json.dumps({"sessions": 247, "symbols": 200, "last_date": as_of}),
+        "evaluated_at": evaluated_at,
+    }
+
+
+def signal_row(symbol="ONE", as_of="2026-11-27"):
+    return {
+        "as_of": as_of, "symbol": symbol, "sector": "Metals", "model": "logistic_trend",
+        "horizon": 20, "probability": 0.58, "direction": "up", "expected_return_pct": None,
+        "signal_id": "logistic_trend:20", "evaluated_at": "2026-11-29T10:00:00+00:00",
+        "ic_mean": 0.055, "hit_rate": 0.54,
+    }
+
+
+def test_research_is_absent_until_the_job_runs(store):
+    report = scanned(store)["research"]
+    assert report["ran"] is False
+    assert report["models"] == 0
+    assert report["validated"] == []
+    assert report["signals"] == 0
+    assert report["signals_stale"] is False
+    # An absent research directory is not an unhealthy store.
+    assert not any("research" in problem for problem in freshness_problems(store_status(store)))
+
+
+def test_research_publishes_verdicts_and_the_gate_it_used(store):
+    write_research(store, [model_row(), model_row(model="baseline_majority",
+                                                  verdict="baseline", ic=None)])
+    report = scan_research(store["research"])
+    assert report["ran"] is True
+    assert report["models"] == 2
+    assert report["verdicts"] == {"not_validated": 1, "baseline": 1}
+    assert report["validated"] == []
+    assert report["horizons"] == [20]
+    assert report["evaluated_at"] == "2026-11-29T10:00:00"
+    assert report["gate"] == {"min_folds": 3, "min_ic": 0.03}
+    assert report["panel"]["sessions"] == 247
+    # The best evidence line is a real model, never the baseline.
+    assert report["best"]["model"] == "logistic_trend"
+    assert "mean IC" in report["best"]["failed_criteria"]
+    assert report["signals"] == 0
+
+
+def test_research_counts_signals_and_marks_them_stale(store):
+    write_research(
+        store,
+        [model_row(verdict="validated", ic=0.055, failed="")],
+        [signal_row(), signal_row(symbol="TWO")],
+    )
+    fresh = scan_research(store["research"], now=datetime(2026, 11, 29, tzinfo=UTC))
+    assert fresh["validated"] == ["logistic_trend@20"]
+    assert fresh["signals"] == 2
+    assert fresh["signals_as_of"] == "2026-11-27"
+    assert fresh["signals_age_days"] == 2
+    assert fresh["signals_stale"] is False
+
+    stale = scan_research(
+        store["research"], now=datetime(2026, 12, 20, tzinfo=UTC), max_signal_age_days=7
+    )
+    assert stale["signals_age_days"] == 23
+    assert stale["signals_stale"] is True
+
+    problems = freshness_problems(
+        {**store_status(store), "research": stale},
+        max_signals_age_days=7,
+        now=datetime(2026, 12, 20, tzinfo=UTC),
+    )
+    assert any("signals are 23d old" in problem for problem in problems)
+
+
+def test_research_checks_are_opt_in(store):
+    write_research(store, [model_row()])
+    status = store_status(store)
+    assert not any(
+        "research" in problem or "signals" in problem
+        for problem in freshness_problems(status)
+    )
+    problems = freshness_problems(status, max_signals_age_days=7)
+    assert not any("research" in problem for problem in problems)
+
+
+def test_validated_models_without_signals_are_flagged(store):
+    write_research(store, [model_row(verdict="validated", ic=0.06, failed="")])
+    report = scan_research(store["research"], now=datetime(2026, 11, 29, tzinfo=UTC))
+    assert report["validated"] == ["logistic_trend@20"]
+    assert report["signals"] == 0
+    problems = freshness_problems(
+        {**store_status(store), "research": report},
+        max_signals_age_days=7,
+        now=datetime(2026, 11, 29, tzinfo=UTC),
+    )
+    assert any("signals.csv is empty" in problem for problem in problems)
+
+
+def test_never_run_research_names_the_job(store):
+    status = store_status(store)
+    problems = freshness_problems(status, max_signals_age_days=7)
+    assert any("jobs.evaluate_predictions" in problem for problem in problems)

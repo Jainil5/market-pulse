@@ -46,8 +46,9 @@ live ticks, intraday bars and drawing tools.
   records which method read it and the phrase it matched.
 - The pipeline writes its own health report (`data/status.json`): universe
   coverage, last session, symbols behind, rows per news source, fundamentals
-  coverage/age, how many stories carry an event read and the last runs of every
-  job. The frontend shows it as a freshness chip in the top bar
+  coverage/age, how many stories carry an event read, whether any prediction spec
+  cleared the gate (and how old the published signals are), and the last runs of
+  every job. The frontend shows it as a freshness chip in the top bar
   and a full `/status` page, and
   `python -m jobs.update_status --check` turns it into a CI/cron gate.
 - Next.js 16 frontend in TradingView's dark theme, reading those CSVs
@@ -89,6 +90,18 @@ live ticks, intraday bars and drawing tools.
     snapshot — quotes, mapped news, valuation ratios and estimate-vs-actual EPS —
     answers come from an LLM when `LLM_*` is configured, otherwise from a local
     digest, always with citation chips.
+  - **Prediction research** — `/predictions` publishes the walk-forward record:
+    9 pre-registered specs × 2 horizons (`jobs.evaluate_predictions`), scored on
+    17 point-in-time features over an expanding window with purge + embargo
+    between train and test. Every row carries rank IC and its t-stat across
+    dates, per-date AUC, hit rate and Brier next to the majority-class baseline,
+    and a calibration slope from the reliability bins — and a **gate decided
+    before the run** has to clear all seven criteria before a spec may write a
+    signal. On the current store nothing cleared it (best: 20-session rank IC
+    0.0555, t-stat 6.9, but Brier worse than the baseline and a calibration slope
+    of 0.29), so `signals.csv` holds a header and no rows. That empty file is the
+    finding, and the page says so rather than showing a model that has not earned
+    a forecast.
 - Supabase migrations for the later database phase are ready in
   `supabase/` (stocks, OHLCV, news, watchlists, notification queue, alert rules
   and a fire log, all with owner-only RLS) — applied whenever you decide to move
@@ -110,7 +123,10 @@ live ticks, intraday bars and drawing tools.
   bridge until they move to the database phase.
 - News summaries with provenance (the event read ships; per-story abstracts don't).
 - Supabase migration from the CSV store (schema + `--sync` already built).
-- Probability forecasts — experimental until robustly validated.
+- Probability forecasts — the harness, the gate and the record ship; the
+  forecasts themselves stay unpublished until a spec wins out of sample. Adding
+  point-in-time fundamentals history and a longer news window are the two
+  features most likely to change that verdict.
 
 ## Architecture
 
@@ -147,7 +163,7 @@ that day.
 backend/           Python 3.11 pipeline (jobs/scripts, no HTTP API)
   jobs/            entrypoints (update_market_data, update_fundamentals,
                    update_news, classify_news, update_status,
-                   deliver_alerts, send_digest)
+                   deliver_alerts, send_digest, evaluate_predictions)
   services/        market_data: fetch_stocks, fetch_prices, fetch_fundamentals,
                    validate, status, read (CSV store -> quotes/news/earnings
                    for the jobs)
@@ -155,6 +171,9 @@ backend/           Python 3.11 pipeline (jobs/scripts, no HTTP API)
                    bse_corporate scraper, fetch_news, classify (event rules +
                    optional LLM read)
                    alerts: rules, engine, board, templates, delivery, recipients
+                   research: dataset (point-in-time panel), models (ridge/logistic),
+                   metrics (IC, AUC, Brier, calibration), walkforward (purged folds),
+                   evaluate (the gate + signals)
   db/              Supabase client + CSV->Supabase sync
   tests/           pytest suite (network mocked)
 frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts +
@@ -162,19 +181,22 @@ frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts +
   app/             pages (below) + api/research + api/symbols + api/status +
                    api/candles
   components/      shell (nav rail, top bar, index strip, symbol search),
-                   boards (stock/news/watchlist/portfolio/alert/research),
+                   boards (stock/news/watchlist/portfolio/alert/research/
+                   predictions),
                    candle-chart.tsx + chart-workspace.tsx (in-house charting),
                    fundamentals panel + earnings history,
                    trading-view widgets, ui primitives
-  lib/             csv-store reader, chart.ts (settings/ranges/layouts),
-                   indicators.ts (SMA/EMA/RSI/MACD/Bollinger), market
-                   aggregations, alerts + portfolio math, freshness view,
-                   TradingView helpers, localStorage hooks,
-                   optional Supabase client, formatters
+  lib/             csv-store reader (incl. the research CSVs), chart.ts
+                   (settings/ranges/layouts), indicators.ts
+                   (SMA/EMA/RSI/MACD/Bollinger), market aggregations,
+                   alerts + portfolio math, freshness view, research.ts
+                   (gate checklist + verdict state machine), TradingView helpers,
+                   localStorage hooks, optional Supabase client, formatters
 supabase/          SQL migrations + setup guide (apply manually)
 docs/              design specs
 data/              gitignored local CSV store (stocks.csv, prices/, news/,
-                   fundamentals.csv, earnings.csv, status.json)
+                   fundamentals.csv, earnings.csv, status.json,
+                   research/{models,walkforward,calibration,signals}.csv)
 ```
 
 ## Frontend (Market Intelligence)
@@ -193,7 +215,8 @@ server and renders the intelligence layer. No database, no backend API process.
 | `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method, relevance and event type, with paging and a classifier read of the corpus (event mix, P4+ stories). |
 | `/alerts` | Alert board + creation: rule form (price, move, volume, news, results beat/miss), bulk add, triggered/watching/needs-data states, results and upcoming-report sections, rules export for the worker, optional cloud sign-in to sync rules. |
 | `/research` | AI research chat grounded in the CSV snapshot, with citation chips and a local-digest fallback. |
-| `/status` | Data-store diagnostics: coverage, session spread, source mix, fundamentals and event-read depth, job history, and what to run to fix gaps. |
+| `/predictions` | Prediction research: the gate line by line, the model registry (IC, t-stat, AUC, hit rate and Brier against the majority baseline, calibration slope), per-fold walk-forward detail, reliability bars, and published signals only for specs that cleared the gate. Deep-linkable via `?horizon=&model=`. |
+| `/status` | Data-store diagnostics: coverage, session spread, source mix, fundamentals and event-read depth, the prediction-research verdict, job history, and what to run to fix gaps. |
 | `/api/research` | Server route that builds grounding, calls the LLM when configured, returns `{mode, reply, citations}`. |
 | `/api/symbols` | Symbol lookup used by the nav search. |
 | `/api/status` | Freshness report for the top-bar chip (the shell reads no data itself). |
@@ -244,6 +267,19 @@ depend on the tab staying open: `jobs.deliver_alerts` mirrors the same rule
 semantics in Python, dedupes on an idempotency key, and sends what newly fired.
 Telegram and webhook are offered in the worker's config but report themselves as
 unimplemented until they exist.
+
+**Nothing on `/predictions` is a forecast until the gate says so.** The
+walk-forward job always writes four files — `models.csv` (one row per spec and
+horizon, with the verdict and every criterion it missed), `walkforward.csv`
+(the same score per fold, so one lucky window is visible), `calibration.csv`
+(the reliability bins behind the bars) and `signals.csv`. The last is written
+**only** for specs that cleared all seven pre-registered thresholds in
+`backend/config.py`, so an empty `signals.csv` means "ran, refused", which the
+UI states in those words. Training rows are dropped by date, each fold skips
+`horizon + embargo` sessions before scoring, `fundamentals.csv` and the news
+corpus are excluded as features (a snapshot and a 30-day window respectively —
+both would be look-ahead), and the thresholds were fixed before the first run
+and are published with every verdict.
 
 ## Quickstart
 
@@ -357,8 +393,10 @@ python -m jobs.update_market_data --symbols RELIANCE,TCS # targeted retry
 python -m jobs.update_news --fail-on-error
 python -m jobs.update_fundamentals --fail-on-error       # valuation + earnings
 python -m jobs.classify_news                            # event reads
+python -m jobs.evaluate_predictions                     # walk-forward verdicts
 python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84 \
-    --min-fundamentals-coverage 50 --max-fundamentals-age-days 21
+    --min-fundamentals-coverage 50 --max-fundamentals-age-days 21 \
+    --max-signals-age-days 7
 ```
 
 #### Fundamentals and event reads
@@ -452,6 +490,44 @@ session (`digest:<owner>:<session>` dedupe key).
 `data-refresh.yml` runs both jobs after a healthy refresh once the delivery
 secrets exist; with none set the steps skip and the run stays data-only.
 
+### 6. Prediction research (walk-forward + calibration)
+
+Every number on `/predictions` comes from one job. It reads the store as it is,
+scores the nine pre-registered specs at each horizon and writes the evidence —
+it never edits its own thresholds.
+
+```bash
+cd backend && source .venv/bin/activate
+
+python -m jobs.evaluate_predictions              # horizons 5 + 20, 4 purged folds
+python -m jobs.evaluate_predictions --horizons 20 --folds 6 --json
+python -m jobs.update_status                     # put the verdict in status.json
+```
+
+What it does, in order:
+
+- **Panel** — `data/prices/*.csv` becomes 17 point-in-time features per
+  (symbol, session): returns at 1/5/20/60 sessions, sector-relative momentum,
+  gaps, realised vol and a vol-regime flag, distance to SMA 20/50, 60-session
+  range position, RSI 14, MACD histogram, a volume z-score, and earnings
+  features that only turn on the session *after* `report_date`.
+- **Labels** — `fwd_ret_{h}` and `up_{h}` from the close `h` sessions later.
+  Rows whose outcome is still unknown are never used as labels or as signals.
+- **Folds** — expanding window, `RESEARCH_FOLDS` test blocks, each purged by
+  `horizon + RESEARCH_EMBARGO_SESSIONS` so no labelled outcome inside a test
+  window was ever in its training set.
+- **Models** — closed-form ridge and IRLS logistic in numpy (no sklearn),
+  deterministic from the same rows, so a rerun reproduces the verdict exactly.
+- **Metrics** — Spearman rank IC per date then averaged with a t-stat across
+  dates, per-date Mann-Whitney AUC, hit rate and Brier against the majority
+  class, and a within-fold calibration slope.
+- **The gate** — folds ≥ 3, mean IC ≥ 0.03, IC t-stat ≥ 2.5, hit-rate edge ≥ 2%
+  over the majority baseline, Brier ≤ 0.98 × baseline, calibration slope inside
+  0.6–1.4. Every failure is written out in words.
+
+Nothing needs a network or a key, and the run takes ~15s over 200 symbols and a
+year of sessions.
+
 ### Later: Supabase
 
 When you're ready to move off CSVs: apply `supabase/migrations/001–004` in
@@ -477,6 +553,12 @@ the delivery worker and `/alerts` cloud sync use — the rest stay optional.
   Actions secrets). Never prefix it with `NEXT_PUBLIC_`.
 - `LLM_API_KEY` is read inside server code only (the `/api/research` route and
   the backend jobs). It must never appear in a `NEXT_PUBLIC_*` variable.
+- Prediction research is tunable but not movable after the fact:
+  `PREDICTION_HORIZONS`, `RESEARCH_FOLDS`, `RESEARCH_EMBARGO_SESSIONS`,
+  `RESEARCH_MIN_TRAIN_SESSIONS`, `RESEARCH_MIN_TEST_ROWS` set the experiment, and
+  the seven `GATE_*` thresholds plus `SIGNALS_MAX_AGE_DAYS` set the bar. Change a
+  threshold and the verdict changes with it — which is why they ship with the
+  numbers, in `models.csv` and on `/predictions`.
 - Alert delivery credentials (`SMTP_*`, `RESEND_API_KEY`, `ALERT_FROM_EMAIL`) are
   backend-only too — the frontend never sends email, it only writes rules the
   worker reads.
@@ -490,9 +572,13 @@ the delivery worker and `/alerts` cloud sync use — the rest stay optional.
 `.github/workflows/data-refresh.yml` runs the pipeline on market days, gates on
 the freshness report, then runs `jobs.deliver_alerts` and (on the post-close run)
 `jobs.send_digest`. Between the news pass and the gate it runs `jobs.classify_news`
-every time and `jobs.update_fundamentals` once a week (or when dispatched with
-`refresh_fundamentals`). It needs no secrets for the keyless sources, the
-fundamentals sweep, the keyword classifier or the default outbox transport;
+and `jobs.evaluate_predictions` every time (the second is local and keyless: it
+re-scores the nine specs and rewrites `data/research/`), and
+`jobs.update_fundamentals` once a week (or when dispatched with
+`refresh_fundamentals`). The freshness gate adds `--max-signals-age-days 7` only
+when a walk-forward run already exists, so a store that stops at prices and news
+still passes. It needs no secrets for the keyless sources, the fundamentals sweep,
+the keyword classifier or the default outbox transport;
 SMTP/Resend/Supabase/`NEWS_LLM_*` keys only change *where* the messages land and
 *how* the stories get read. `bse_corporate` is excluded because GitHub's
 datacenter IPs are blocked by Akamai (that source belongs on the India-based
@@ -508,7 +594,7 @@ worker in Phase 3).
 | 4 | AI classification/summaries + news UI | 🚧 event classification is live (`jobs.classify_news`: 17 event types, sentiment, P1–P5, rules by default / LLM when configured) plus the news UI and grounded `/research` chat; per-story summaries next |
 | 5 | Digests & notifications | ✅ `jobs.send_digest` — per-session board to email, deduped per owner |
 | 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
-| 7 | Prediction research (walk-forward eval, calibration) | gated on data quality |
+| 7 | Prediction research (walk-forward eval, calibration) | ✅ `jobs.evaluate_predictions` + `/predictions`: 9 pre-registered specs × 2 horizons, purged/embargoed expanding-window folds, rank IC + t-stat, per-date AUC, Brier and calibration slope against a majority-class baseline, and a 7-criterion gate fixed in config before the run. On the current store **no spec cleared it**, so `signals.csv` is deliberately empty — the forecasts stay unpublished |
 | 8 | Own charting layer — `lightweight-charts` candlesticks from the CSV store, saved layouts, multi-pane indicators | ✅ `/chart` + `/api/candles`: candles/bars/line/area, SMA/EMA/Bollinger, volume + RSI + MACD panes, log axis, compare mode, browser-saved layouts with export/import (intraday and drawings still TradingView's) |
 
 Full product spec and design decisions:

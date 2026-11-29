@@ -12,10 +12,27 @@ export const instant = false;
 
 export const metadata = { title: "Data status" };
 
+function summarizeValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (Array.isArray(value)) return String(value.length);
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    // One level deep is where the run logs actually nest (jobs record a panel
+    // shape, not a flat count) — deeper than that belongs on the job's own page.
+    return (
+      entries
+        .slice(0, 3)
+        .map(([key, nested]) => `${key}=${summarizeValue(nested)}`)
+        .join(" ") + (entries.length > 3 ? " …" : "")
+    );
+  }
+  return String(value);
+}
+
 function summarize(summary: unknown): string {
-  if (!summary || typeof summary !== "object") return String(summary ?? "—");
+  if (!summary || typeof summary !== "object") return summarizeValue(summary);
   return Object.entries(summary as Record<string, unknown>)
-    .map(([key, value]) => `${key} ${Array.isArray(value) ? value.length : value}`)
+    .map(([key, value]) => `${key} ${summarizeValue(value)}`)
     .join(" · ");
 }
 
@@ -34,6 +51,10 @@ export default async function StatusPage() {
       </div>
     );
   }
+
+  // Absolute facts only: the age verdict is judged in the browser (see StatusDiagnosis
+  // and the signals page), because the server pass must not read a clock.
+  const research = report?.research ?? null;
 
   return (
     <div className="space-y-4">
@@ -257,6 +278,89 @@ export default async function StatusPage() {
           </div>
         </Panel>
       ) : null}
+
+      <Panel
+        title="Prediction research"
+        subtitle="Out-of-sample verdict recorded by jobs.evaluate_predictions, read from data/research/"
+        actions={
+          <Link
+            href="/predictions"
+            className="rounded border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground"
+          >
+            Full evidence
+          </Link>
+        }
+      >
+        {!research || !research.ran ? (
+          <EmptyState
+            title="No walk-forward run yet"
+            description="data/research/models.csv has not been written, so nothing here has been tested out of sample and no forecast is being made. From backend/, run python -m jobs.evaluate_predictions."
+          />
+        ) : (
+          <div className="space-y-2">
+            <div className="grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <div className="mi-label">Runs scored</div>
+                <div className="mt-0.5 tabular-nums">{research.models}</div>
+                <div className="text-[11px] text-[var(--muted-foreground)]">
+                  horizons {research.horizons.join(", ")} sessions
+                </div>
+              </div>
+              <div>
+                <div className="mi-label">Validated</div>
+                <div
+                  className={`mt-0.5 tabular-nums ${
+                    research.validated.length ? "text-[var(--up)]" : ""
+                  }`}
+                >
+                  {research.validated.length}
+                </div>
+                <div className="text-[11px] text-[var(--muted-foreground)]">
+                  {research.validated.length
+                    ? research.validated.join(", ")
+                    : "no spec may publish signals"}
+                </div>
+              </div>
+              <div>
+                <div className="mi-label">Panel</div>
+                <div className="mt-0.5 tabular-nums">
+                  {research.panel.sessions ?? 0} sessions
+                </div>
+                <div className="text-[11px] text-[var(--muted-foreground)]">
+                  {research.panel.symbols ?? 0} symbols ·{" "}
+                  {research.panel.first_date ?? "—"} → {research.panel.last_date ?? "—"}
+                </div>
+              </div>
+              <div>
+                <div className="mi-label">Signals published</div>
+                <div className="mt-0.5 tabular-nums">{research.signals}</div>
+                <div className="text-[11px] text-[var(--muted-foreground)]">
+                  {research.signals_as_of
+                    ? `as of ${research.signals_as_of}${
+                        research.signals_stale
+                          ? ` · ${research.signals_age_days ?? 0}d old, limit ${research.max_signal_age_days}d`
+                          : ""
+                      }`
+                    : "signals.csv has a header and no rows"}
+                </div>
+              </div>
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--muted-foreground)]">
+              {research.best
+                ? `Best row: ${research.best.model} @ ${research.best.horizon}d, rank IC ${
+                    research.best.ic_mean ?? "—"
+                  }. ${
+                    research.best.verdict === "validated"
+                      ? "Cleared the gate, so its signals are live."
+                      : `Refused — ${research.best.failed_criteria || "did not clear the gate"}.`
+                  }`
+                : "No spec could be scored — check the panel size."}{" "}
+              The gate (folds, IC, t-stat, hit-rate edge, Brier, calibration band) was fixed in
+              config before the run; age judgements are made on the signals page in your browser.
+            </p>
+          </div>
+        )}
+      </Panel>
 
       <Panel title="Job history" subtitle="Written by the pipeline into status.json">
         {!report || report.run_log.length === 0 ? (

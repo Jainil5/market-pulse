@@ -27,7 +27,15 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["db", "jobs", "services", "services.market_data", "services.news", "services.alerts"]
+packages = [
+    "db",
+    "jobs",
+    "services",
+    "services.market_data",
+    "services.news",
+    "services.alerts",
+    "services.research",
+]
 py-modules = ["config"]
 
 [tool.setuptools.package-data]

@@ -123,20 +123,34 @@ jobs:
         continue-on-error: true
         run: python -m jobs.classify_news
 
+      # Walk-forward evaluation of the nine pre-registered specs. Keyless and
+      # local (~15s over the full store): it reads the CSVs, scores the folds and
+      # writes data/research/. It never edits its own thresholds, and writing an
+      # empty signals.csv (nothing cleared the gate) is a normal, passing run.
+      - name: Prediction research (walk-forward + calibration)
+        continue-on-error: true
+        run: python -m jobs.evaluate_predictions
+
       - name: Rebuild the status report
         run: python -m jobs.update_status
 
       # Prices must cover the whole universe; news is allowed to be a day old
-      # (weekends, holidays and provider rate limits are normal). The depth gates
-      # only apply once a fundamentals sweep exists, so a prices-and-news-only fork
-      # still passes.
+      # (weekends, holidays and provider rate limits are normal). The depth and
+      # research gates only apply once those runs exist, so a prices-and-news-only
+      # fork still passes.
       - name: Freshness gate
         run: |
           depth=""
           if python -c "import sys; from config import FUNDAMENTALS_FILE; sys.exit(0 if FUNDAMENTALS_FILE.exists() and FUNDAMENTALS_FILE.stat().st_size > 0 else 1)"; then
             depth="--min-fundamentals-coverage 50 --max-fundamentals-age-days 21"
           fi
-          python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84 $depth
+          # The research gate only applies once a walk-forward run exists, so a
+          # fork that stops at prices/news/fundamentals still passes.
+          research=""
+          if python -c "import sys; from config import MODELS_FILE; sys.exit(0 if MODELS_FILE.exists() and MODELS_FILE.stat().st_size > 0 else 1)"; then
+            research="--max-signals-age-days 7"
+          fi
+          python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84 $depth $research
 
       # Rules come from Supabase alert_rules (cloud sync) or data/alerts/rules.json
       # (the alert centre's export). With neither present the job logs why and

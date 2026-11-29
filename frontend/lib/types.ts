@@ -236,6 +236,144 @@ export interface EarningsRow {
   reported: boolean;
 }
 
+/**
+ * Prediction research — the output of `jobs.evaluate_predictions` in data/research/.
+ * Nothing here is a forecast until `verdict === "validated"`; the UI must say so.
+ */
+export type Verdict = "validated" | "not_validated" | "baseline";
+
+export interface GateThresholds {
+  min_folds: number;
+  min_ic: number;
+  min_ic_tstat: number;
+  min_hit_edge: number;
+  max_brier_ratio: number;
+  slope_min: number;
+  slope_max: number;
+}
+
+export interface ResearchPanelShape {
+  rows: number;
+  symbols: number;
+  sessions: number;
+  first_date: string | null;
+  last_date: string | null;
+}
+
+export interface ResearchModel {
+  model: string;
+  horizon: number;
+  kind: string;
+  features: string;
+  alpha: number | null;
+  note: string;
+  folds_usable: number;
+  folds_total: number;
+  test_rows: number;
+  ic_mean: number | null;
+  ic_tstat: number | null;
+  ic_dates: number | null;
+  hit_rate: number | null;
+  majority_rate: number | null;
+  up_frequency: number | null;
+  auc: number | null;
+  brier: number | null;
+  /** Mean of the within-fold slopes — the number the gate reads. */
+  calibration_slope: number | null;
+  calibration_slope_pooled: number | null;
+  mae_pct: number | null;
+  rmse_pct: number | null;
+  baseline_hit_rate: number | null;
+  baseline_brier: number | null;
+  verdict: Verdict;
+  failed_criteria: string;
+  spec_hash: string;
+  gate: GateThresholds | null;
+  panel: ResearchPanelShape | null;
+  evaluated_at: string | null;
+}
+
+export interface ResearchFold {
+  model: string;
+  horizon: number;
+  fold: number;
+  train_start: string;
+  train_end: string;
+  test_start: string;
+  test_end: string;
+  n_train: number;
+  n_test: number;
+  dates: number;
+  hit_rate: number | null;
+  majority_rate: number | null;
+  up_frequency: number | null;
+  ic_mean: number | null;
+  ic_tstat: number | null;
+  auc: number | null;
+  brier: number | null;
+  calibration_slope: number | null;
+  mean_probability: number | null;
+  mean_predicted_return_pct: number | null;
+  baseline_hit_rate: number | null;
+  baseline_brier: number | null;
+}
+
+export interface CalibrationBin {
+  model: string;
+  horizon: number;
+  bin: number;
+  n: number;
+  pred_lo: number;
+  pred_hi: number;
+  pred_mean: number;
+  obs_rate: number;
+}
+
+export interface ResearchSignal {
+  as_of: string;
+  symbol: string;
+  sector: string | null;
+  model: string;
+  horizon: number;
+  probability: number;
+  direction: "up" | "down";
+  expected_return_pct: number | null;
+  signal_id: string;
+  evaluated_at: string | null;
+  ic_mean: number | null;
+  hit_rate: number | null;
+}
+
+export interface ResearchReport {
+  dir: string;
+  models_file: string;
+  signals_file: string;
+  /** False means the job has never run — different from "ran, nothing validated". */
+  ran: boolean;
+  evaluated_at: string | null;
+  models: number;
+  horizons: number[];
+  verdicts: Record<string, number>;
+  validated: string[];
+  best: {
+    model: string;
+    horizon: number;
+    verdict: Verdict;
+    ic_mean: number | null;
+    ic_tstat: number | null;
+    hit_rate: number | null;
+    baseline_hit_rate: number | null;
+    failed_criteria: string;
+  } | null;
+  gate: Partial<GateThresholds>;
+  panel: Partial<ResearchPanelShape>;
+  signals: number;
+  signals_as_of: string | null;
+  signals_age_days: number | null;
+  signals_stale: boolean;
+  max_signal_age_days: number;
+}
+
 /** Mirror of data/status.json, written by backend/services/market_data/status.py. */
 export interface StatusReport {
   version: number;
@@ -283,6 +421,7 @@ export interface StatusReport {
     important: number;
     newest: string | null;
   };
+  research?: ResearchReport;
   jobs: Record<string, { ok?: boolean; seconds?: number; ran_at?: string; summary?: unknown }>;
   run_log: {
     job: string;

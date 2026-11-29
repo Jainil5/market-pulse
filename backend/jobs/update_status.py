@@ -7,6 +7,7 @@ Usage (from the backend/ directory, with the venv active):
     python -m jobs.update_status --check --max-news-age-hours 36 --min-coverage 100
     python -m jobs.update_status --check --min-fundamentals-coverage 90 \
         --max-fundamentals-age-days 14
+    python -m jobs.update_status --check --max-signals-age-days 7
 
 Designed for cron/GitHub Actions: run the fetch jobs (each rewrites the report
 itself), then call this with --check as the health gate.
@@ -56,6 +57,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional depth gate: complain when the snapshot is older than this",
     )
+    parser.add_argument(
+        "--max-signals-age-days",
+        type=float,
+        default=None,
+        help=(
+            "Optional research gate: require jobs.evaluate_predictions to have run, and "
+            "complain when published signals are older than this. Off by default, because "
+            "a store with no validated spec is healthy - it just has nothing to publish."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -98,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         min_coverage_pct=args.min_coverage,
         min_fundamentals_pct=args.min_fundamentals_coverage,
         max_fundamentals_age_days=args.max_fundamentals_age_days,
+        max_signals_age_days=args.max_signals_age_days,
     )
     for problem in problems:
         logger.warning("Freshness: %s", problem)
