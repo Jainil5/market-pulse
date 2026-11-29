@@ -11,13 +11,22 @@ import json
 import logging
 import os
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-from config import DATA_DIR, NEWS_FILE, PRICE_DIR, STOCKS_FILE
+from config import (
+    DATA_DIR,
+    EARNINGS_FILE,
+    FUNDAMENTALS_FILE,
+    FUNDAMENTALS_MAX_AGE_DAYS,
+    NEWS_ANALYSIS_FILE,
+    NEWS_FILE,
+    PRICE_DIR,
+    STOCKS_FILE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -194,11 +203,134 @@ def _newest(column: pd.Series | None) -> str | None:
     return parsed.max().isoformat()
 
 
+# Valuation columns the frontend board actually renders; a symbol that lacks
+# them shows "—" rather than a made-up ratio.
+FUNDAMENTAL_FIELDS = [
+    "market_cap",
+    "trailing_pe",
+    "forward_pe",
+    "return_on_equity",
+    "debt_to_equity",
+    "profit_margin",
+    "next_report_date",
+]
+
+
+def scan_analyses(analyses_file: Path = NEWS_ANALYSIS_FILE) -> dict[str, Any]:
+    """How much of the news store has been read by the classifier, and what it saw."""
+    path = Path(analyses_file)
+    report: dict[str, Any] = {
+        "file": str(path),
+        "rows": 0,
+        "methods": {},
+        "events": [],
+        "sentiment": {},
+        "important": 0,
+        "newest": None,
+    }
+    if not path.exists():
+        return report
+    frame = pd.read_csv(path)
+    if frame.empty:
+        return report
+    report["rows"] = int(len(frame))
+    if "method" in frame:
+        report["methods"] = {
+            str(key): int(value) for key, value in frame["method"].value_counts().items()
+        }
+    if "event_type" in frame:
+        counts = frame["event_type"].fillna("other").value_counts().head(10)
+        report["events"] = [
+            {"event": str(key), "rows": int(value)} for key, value in counts.items()
+        ]
+    if "sentiment" in frame:
+        report["sentiment"] = {
+            str(key): int(value) for key, value in frame["sentiment"].value_counts().items()
+        }
+    if "importance" in frame:
+        importance = pd.to_numeric(frame["importance"], errors="coerce").fillna(0)
+        report["important"] = int((importance >= 4).sum())
+    report["newest"] = _newest(frame.get("classified_at"))
+    return report
+
+
+def scan_fundamentals(
+    fundamentals_file: Path = FUNDAMENTALS_FILE,
+    earnings_file: Path = EARNINGS_FILE,
+    stocks: dict[str, Any] | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Depth view of the store: who has a valuation snapshot and a results history."""
+    stocks = stocks or scan_stocks()
+    active = stocks.get("active", 0) or 0
+    report: dict[str, Any] = {
+        "file": str(fundamentals_file),
+        "earnings_file": str(earnings_file),
+        "rows": 0,
+        "symbols": 0,
+        "coverage_pct": 0.0,
+        "fields": {field: 0 for field in FUNDAMENTAL_FIELDS},
+        "newest_fetch": None,
+        "stale": 0,
+        "earnings_rows": 0,
+        "earnings_symbols": 0,
+        "last_report": None,
+        "next_report": None,
+    }
+
+    path = Path(fundamentals_file)
+    if path.exists():
+        frame = pd.read_csv(path)
+        if not frame.empty:
+            report["rows"] = int(len(frame))
+            report["symbols"] = int(frame["symbol"].nunique())
+            report["coverage_pct"] = round(100 * report["symbols"] / active, 1) if active else 0.0
+            for field in FUNDAMENTAL_FIELDS:
+                if field in frame:
+                    report["fields"][field] = int(frame[field].notna().sum())
+            fetched = (
+                pd.to_datetime(frame["fetched_at"], errors="coerce", utc=True)
+                if "fetched_at" in frame
+                else None
+            )
+            if fetched is not None and not fetched.dropna().empty:
+                newest = fetched.max()
+                report["newest_fetch"] = newest.isoformat()
+                cutoff = (now or datetime.now(UTC)) - timedelta(days=FUNDAMENTALS_MAX_AGE_DAYS)
+                report["stale"] = int((fetched < cutoff).sum())
+
+    earnings_path = Path(earnings_file)
+    if earnings_path.exists():
+        earnings = pd.read_csv(earnings_path)
+        if not earnings.empty:
+            report["earnings_rows"] = int(len(earnings))
+            report["earnings_symbols"] = int(earnings["symbol"].nunique())
+            dates = pd.to_datetime(earnings["report_date"], errors="coerce")
+            reported = earnings["eps_actual"].notna() if "eps_actual" in earnings else None
+            if reported is not None:
+                past = dates[reported].dropna()
+                pending = dates[~reported].dropna()
+                if not past.empty:
+                    report["last_report"] = past.max().date().isoformat()
+                # Yahoo leaves old quarters in the calendar with no printed actual —
+                # those are history, not the schedule. "Next" is the soonest
+                # unreported date still ahead of us, or nothing.
+                today = (now or datetime.now(UTC)).date()
+                upcoming = pending[pending.dt.date >= today]
+                if not upcoming.empty:
+                    report["next_report"] = upcoming.min().date().isoformat()
+    return report
+
+
 def build_status(
     *,
     stocks_file: Path = STOCKS_FILE,
     price_dir: Path = PRICE_DIR,
     news_file: Path = NEWS_FILE,
+    fundamentals_file: Path = FUNDAMENTALS_FILE,
+    earnings_file: Path = EARNINGS_FILE,
+    analyses_file: Path = NEWS_ANALYSIS_FILE,
     previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Full rescan of the CSV store, keeping the previous run history."""
@@ -210,6 +342,10 @@ def build_status(
         "stocks": stocks,
         "prices": scan_prices(Path(price_dir), stocks),
         "news": scan_news(Path(news_file)),
+        "fundamentals": scan_fundamentals(
+            Path(fundamentals_file), Path(earnings_file), stocks
+        ),
+        "analyses": scan_analyses(Path(analyses_file)),
         "jobs": (previous or {}).get("jobs", {}),
         "run_log": (previous or {}).get("run_log", []),
     }
@@ -229,13 +365,21 @@ def update_status(
     stocks_file: Path = STOCKS_FILE,
     price_dir: Path = PRICE_DIR,
     news_file: Path = NEWS_FILE,
+    fundamentals_file: Path = FUNDAMENTALS_FILE,
+    earnings_file: Path = EARNINGS_FILE,
+    analyses_file: Path = NEWS_ANALYSIS_FILE,
 ) -> dict[str, Any]:
     """Rescan, merge this run's summaries into ``jobs``/``run_log``, write atomically.
 
     ``runs`` maps a job name to ``{"ok": bool, "seconds": float, "summary": {...}}``.
     """
     status = build_status(
-        stocks_file=stocks_file, price_dir=price_dir, news_file=news_file,
+        stocks_file=stocks_file,
+        price_dir=price_dir,
+        news_file=news_file,
+        fundamentals_file=fundamentals_file,
+        earnings_file=earnings_file,
+        analyses_file=analyses_file,
         previous=read_status(path),
     )
     jobs = dict(status["jobs"])
@@ -259,12 +403,16 @@ def update_status(
     tmp = Path(f"{path}.tmp")
     tmp.write_text(json.dumps(status, indent=1, default=str), encoding="utf-8")
     os.replace(tmp, path)
+    fundamentals = status.get("fundamentals", {})
     logger.info(
-        "Status report: %s/%s symbols priced (last %s), %s news rows -> %s",
+        "Status report: %s/%s symbols priced (last %s), %s news rows, %s/%s with fundamentals"
+        " -> %s",
         status["prices"]["symbols"],
         status["stocks"]["active"],
         status["prices"]["last_session"] or "n/a",
         status["news"]["rows"],
+        fundamentals.get("symbols", 0),
+        status["stocks"]["active"],
         path,
     )
     return status
@@ -288,6 +436,8 @@ def freshness_problems(
     *,
     max_news_age_hours: float | None = None,
     min_coverage_pct: float = 100.0,
+    min_fundamentals_pct: float | None = None,
+    max_fundamentals_age_days: float | None = None,
     now: datetime | None = None,
 ) -> list[str]:
     """Human-readable reasons the data store should be considered unhealthy."""
@@ -327,4 +477,31 @@ def freshness_problems(
                 age_hours = (now - ingested).total_seconds() / 3600
                 if age_hours > max_news_age_hours:
                     problems.append(f"news is {age_hours:.1f}h old (limit {max_news_age_hours}h)")
+
+    # Depth checks are opt-in: prices and news are the must-haves, a fundamentals
+    # snapshot is expected to lag by days.
+    fundamentals = status.get("fundamentals", {})
+    if min_fundamentals_pct is not None:
+        coverage = fundamentals.get("coverage_pct", 0)
+        if coverage < min_fundamentals_pct:
+            problems.append(
+                f"fundamentals coverage {coverage}%"
+                f" ({fundamentals.get('symbols', 0)}/{status['stocks']['active']})"
+            )
+    if max_fundamentals_age_days is not None:
+        newest = fundamentals.get("newest_fetch")
+        if not newest:
+            problems.append("no fundamentals snapshot yet (run jobs.update_fundamentals)")
+        else:
+            try:
+                fetched = datetime.fromisoformat(str(newest).replace("Z", "+00:00"))
+            except ValueError:
+                problems.append(f"unreadable fundamentals timestamp {newest!r}")
+            else:
+                age_days = (now - fetched).total_seconds() / 86400
+                if age_days > max_fundamentals_age_days:
+                    problems.append(
+                        "fundamentals are "
+                        f"{age_days:.1f}d old (limit {max_fundamentals_age_days}d)"
+                    )
     return problems

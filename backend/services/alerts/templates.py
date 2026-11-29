@@ -8,6 +8,8 @@ from __future__ import annotations
 from html import escape
 from typing import TYPE_CHECKING
 
+from services.alerts.board import RESULTS_WINDOW_DAYS
+
 if TYPE_CHECKING:  # pragma: no cover
     from services.alerts.engine import Evaluation
 
@@ -104,7 +106,7 @@ def alert_html(fires: list[Evaluation], session: str | None, counts: dict) -> st
 
 
 def digest_text(board: dict) -> str:
-    """board: {session, breadth, gainers, losers, spikes, focus, news_counts}."""
+    """board: the dict services/alerts/board.build_board() returns."""
     breadth = board["breadth"]
     lines = [
         f"Market Intelligence — close of {board['session'] or 'n/a'}",
@@ -126,6 +128,19 @@ def digest_text(board: dict) -> str:
     section("Top gainers", board["gainers"])
     section("Top losers", board["losers"])
     section("Volume spikes", board["spikes"])
+
+    results = board.get("results") or []
+    if results:
+        lines.append(f"Results in the last {RESULTS_WINDOW_DAYS} days ({len(results)})")
+        for symbol, text in results[:8]:
+            lines.append(f"   {symbol:<12} {text}")
+        lines.append("")
+    upcoming = board.get("upcoming") or []
+    if upcoming:
+        lines.append("Next on the calendar")
+        for label, text in upcoming:
+            lines.append(f"   {label:<22} {text}")
+        lines.append("")
 
     if board["focus"]:
         lines.append("Your watchlist / alerts")
@@ -177,6 +192,8 @@ def digest_html(board: dict) -> str:
         + table("Top gainers", board["gainers"])
         + table("Top losers", board["losers"])
         + table("Volume spikes", board["spikes"])
+        + table(f"Results in the last {RESULTS_WINDOW_DAYS} days", board.get("results") or [])
+        + table("Next on the calendar", board.get("upcoming") or [])
         + table("Your watch", focus_rows)
         + f"<div style='margin-top:12px;font-size:11px;color:#787b86'>{escape(DISCLAIMER)}</div>"
         "</div>"

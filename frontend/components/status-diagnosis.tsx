@@ -42,6 +42,8 @@ export function StatusDiagnosis({ freshness }: { freshness: Freshness }) {
     { label: "Price history", level: view.price },
     { label: "News ingestion", level: view.news },
     { label: "Universe coverage", level: view.coverage },
+    { label: "Fundamentals", level: view.fundamentals },
+    { label: "Event reads", level: view.analyses },
   ];
 
   return (
@@ -71,8 +73,8 @@ export function StatusDiagnosis({ freshness }: { freshness: Freshness }) {
 
       {view.problems.length === 0 ? (
         <p className="text-xs text-[var(--muted-foreground)]">
-          Nothing to fix: every active symbol has price history and the newest ingested story is
-          within a day.
+          Nothing to fix: every active symbol has price history and fundamentals, the newest
+          ingested story is within a day, and every story has an event read.
         </p>
       ) : (
         <ul className="space-y-1 text-xs text-[var(--muted-foreground)]">

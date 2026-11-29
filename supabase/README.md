@@ -10,6 +10,23 @@ are created manually by applying the SQL migrations below — either paste each
 file into the **Supabase SQL editor**, or use the Supabase CLI
 (`supabase db push`) if you prefer.
 
+## What the CSV store carries that these tables do not
+
+The pipeline grew past the schema below (deliberately — `data/` is still the
+store of record). Applying these migrations today would not capture:
+
+| CSV | Table situation |
+|---|---|
+| `data/fundamentals.csv` (one valuation row per symbol, `fetched_at` dated) | **no table** — needs a `005_fundamentals.sql` (`symbol/stock_id`, ratios, `fetched_at`, `source`) before `--sync` can carry it |
+| `data/earnings.csv` (estimate vs actual per quarter) | **no table** — the same migration should add `earnings_history (stock_id, report_date, eps_estimate, eps_actual, surprise_pct, reported)`; `results_beat`/`results_miss` rules read it |
+| `data/news/analyses.csv` | `news_analyses` exists but is keyed on `news_id uuid` and lacks `confidence`, `method` and `rationale`; the CSV keys on `canonical_hash` and records which reader (rules vs LLM) produced the row and the phrase it matched |
+| `data/alerts/delivered.json` | `alert_fires` exists; the worker's dedupe ledger is still on disk |
+
+`alert_rules` / `alert_fires` (004) are the exception — those are live, because
+cloud rule sync and `jobs.deliver_alerts --from-db` already use them. Everything
+else above is a known gap to close in the same phase that swaps
+`frontend/lib/csv-store.ts` for Supabase queries, not before.
+
 ## Apply order
 
 Run the files in `supabase/migrations/` in numeric order:

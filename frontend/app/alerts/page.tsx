@@ -2,9 +2,11 @@ import Link from "next/link";
 import { Bell } from "lucide-react";
 import { AlertCenter } from "@/components/alert-center";
 import { CloudSync } from "@/components/cloud-sync";
+import { ResultsBoard } from "@/components/fundamentals";
 import { SetupNotice } from "@/components/setup-notice";
 import { Panel } from "@/components/ui-kit";
-import { getDataStatus, getNews, getQuotes } from "@/lib/csv-store";
+import { latestSession, RESULTS_WINDOW_DAYS, resultsRows, upcomingReports } from "@/lib/alerts";
+import { getDataStatus, getEarningsSnapshot, getNews, getQuotes } from "@/lib/csv-store";
 
 // Blocking route: the CSV store is read per request (see Next cacheComponents docs).
 export const instant = false;
@@ -17,11 +19,14 @@ export default async function AlertsPage({
   const status = await getDataStatus();
   if (!status.ok) return <SetupNotice reason={status.reason ?? "Data unavailable."} />;
 
-  const [params, quoteMap, news] = await Promise.all([
+  const [params, quoteMap, news, earnings] = await Promise.all([
     searchParams,
     getQuotes(),
     getNews(400),
+    getEarningsSnapshot(),
   ]);
+
+  const session = latestSession(quoteMap);
 
   return (
     <div className="space-y-3">
@@ -32,8 +37,8 @@ export default async function AlertsPage({
             Alert centre
           </h1>
           <p className="text-sm text-[var(--muted-foreground)]">
-            Price, move, volume-spike and news rules — evaluated against the snapshot the moment this
-            page loads, and stored in this browser.
+            Price, move, volume-spike, news and results-day rules — evaluated against the
+            snapshot the moment this page loads, and stored in this browser.
           </p>
         </div>
         <Link
@@ -47,10 +52,22 @@ export default async function AlertsPage({
       <AlertCenter
         quotes={[...quoteMap.values()]}
         news={news}
+        earnings={earnings}
         initialSymbol={params.symbol ?? ""}
         initialKind={params.kind ?? ""}
         initialValue={params.value ?? ""}
       />
+
+      <Panel
+        title="Results window"
+        subtitle={`Estimate vs actual from data/earnings.csv, against the ${RESULTS_WINDOW_DAYS}-day window the rules use · last close ${session ?? "n/a"}`}
+      >
+        <ResultsBoard
+          reported={resultsRows(earnings, session)}
+          upcoming={upcomingReports(earnings, session)}
+          windowDays={RESULTS_WINDOW_DAYS}
+        />
+      </Panel>
 
       <CloudSync />
 

@@ -26,6 +26,7 @@ from pathlib import Path
 from config import (
     ALERT_RULES_FILE,
     ALERT_TO_EMAIL,
+    EARNINGS_FILE,
     NEWS_FILE,
     PRICE_DIR,
     STOCKS_FILE,
@@ -36,7 +37,7 @@ from services.alerts.board import build_board
 from services.alerts.recipients import owner_email, watchlist_symbols
 from services.alerts.rules import load_rules_file, load_rules_supabase
 from services.alerts.templates import digest_html, digest_text
-from services.market_data.read import load_news, load_quotes
+from services.market_data.read import load_earnings, load_news, load_quotes
 
 logger = logging.getLogger("jobs.send_digest")
 
@@ -105,11 +106,16 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("data/prices is empty — run jobs.update_market_data first")
         return 1 if args.fail_on_error else 0
     news = load_news(NEWS_FILE)
+    # Results-day rows come from data/earnings.csv; without them the digest simply
+    # omits the section instead of guessing.
+    earnings = load_earnings(EARNINGS_FILE)
 
     owners = watch_symbols(client, args)
     owners.setdefault(LOCAL_OWNER, [])  # the market board needs no watchlist
-    boards = {owner: build_board(quotes, news, watch=symbols, top=args.top)
-              for owner, symbols in owners.items()}
+    boards = {
+        owner: build_board(quotes, news, watch=symbols, top=args.top, earnings=earnings)
+        for owner, symbols in owners.items()
+    }
     session = args.session or next(iter(boards.values()))["session"]
 
     state = delivery.load_state()

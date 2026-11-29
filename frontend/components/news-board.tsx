@@ -6,7 +6,12 @@ import { ExternalLink, Filter, Newspaper, Search, X } from "lucide-react";
 import { TimeAgo } from "@/components/time-ago";
 import { Pill, SymbolChip } from "@/components/ui-kit";
 import { formatDayLabel } from "@/lib/format";
-import { MAPPING_LABELS, type MappingMethod, type NewsArticle } from "@/lib/types";
+import {
+  EVENT_LABELS,
+  MAPPING_LABELS,
+  type MappingMethod,
+  type NewsArticle,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const MAPPING_TONE: Record<MappingMethod, "brand" | "up" | "muted" | "warn"> = {
@@ -46,7 +51,21 @@ function ArticleRow({ article, dense = false }: { article: NewsArticle; dense?: 
           {MAPPING_LABELS[article.mapping_method] ?? article.mapping_method}
         </Pill>
         {article.relevance > 0 && <Pill tone="brand">relevance {article.relevance}</Pill>}
-        {article.event_type && <Pill tone="muted">{article.event_type}</Pill>}
+        {article.analysis && (
+          <Pill
+            tone={
+              article.analysis.sentiment === "positive"
+                ? "up"
+                : article.analysis.sentiment === "negative"
+                  ? "down"
+                  : "muted"
+            }
+            title={`${article.analysis.method} · ${article.analysis.rationale}`}
+          >
+            {EVENT_LABELS[article.analysis.eventType] ?? article.analysis.eventType}
+            {article.analysis.importance >= 4 && ` · P${article.analysis.importance}`}
+          </Pill>
+        )}
         {article.symbols.slice(0, 4).map((symbol) => (
           <Link key={symbol} href={`/stocks/${symbol}`} className="hover:opacity-80">
             <SymbolChip symbol={symbol} size="xs" />
@@ -118,22 +137,34 @@ export function NewsBoard({
   initialQuery = "",
   initialSource = "",
   initialSymbol = "",
+  initialEvent = "",
 }: {
   articles: NewsArticle[];
   initialQuery?: string;
   initialSource?: string;
   initialSymbol?: string;
+  initialEvent?: string;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [source, setSource] = useState(initialSource);
   const [mapping, setMapping] = useState("");
   const [minRelevance, setMinRelevance] = useState(0);
   const [symbol, setSymbol] = useState(initialSymbol);
+  const [event, setEvent] = useState(initialEvent);
   const [limit, setLimit] = useState(60);
 
   const sources = useMemo(() => {
     const counts = new Map<string, number>();
     for (const article of articles) counts.set(article.source_id, (counts.get(article.source_id) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [articles]);
+
+  const events = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const article of articles) {
+      const name = article.analysis?.eventType;
+      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
   }, [articles]);
 
@@ -143,14 +174,16 @@ export function NewsBoard({
     return articles.filter((article) => {
       if (source && article.source_id !== source) return false;
       if (mapping && article.mapping_method !== mapping) return false;
+      if (event && (article.analysis?.eventType ?? "other") !== event) return false;
       if (article.relevance < minRelevance) return false;
       if (wanted && !article.symbols.some((s) => s.includes(wanted))) return false;
       if (!needle) return true;
       return `${article.title} ${article.content_excerpt ?? ""}`.toLowerCase().includes(needle);
     });
-  }, [articles, query, source, mapping, minRelevance, symbol]);
+  }, [articles, query, source, mapping, event, minRelevance, symbol]);
 
-  const active = query.trim() || source || mapping || symbol.trim() || minRelevance > 0;
+  const active =
+    query.trim() || source || mapping || event || symbol.trim() || minRelevance > 0;
 
   return (
     <div className="space-y-3">
@@ -187,6 +220,18 @@ export function NewsBoard({
             ))}
           </select>
           <select
+            value={event}
+            onChange={(eventField) => setEvent(eventField.target.value)}
+            className="rounded border border-[var(--input)] bg-[var(--secondary)] px-2 py-1.5 text-xs outline-none focus:border-[var(--brand)]"
+          >
+            <option value="">All events ({events.length})</option>
+            {events.map(([name, count]) => (
+              <option key={name} value={name}>
+                {EVENT_LABELS[name] ?? name} · {count}
+              </option>
+            ))}
+          </select>
+          <select
             value={mapping}
             onChange={(event) => setMapping(event.target.value)}
             className="rounded border border-[var(--input)] bg-[var(--secondary)] px-2 py-1.5 text-xs outline-none focus:border-[var(--brand)]"
@@ -219,6 +264,7 @@ export function NewsBoard({
                 setSource("");
                 setMapping("");
                 setSymbol("");
+                setEvent("");
                 setMinRelevance(0);
               }}
               className="inline-flex items-center gap-1 rounded border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground"

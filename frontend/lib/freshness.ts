@@ -55,6 +55,30 @@ export function coverageLevel(freshness: Freshness): FreshnessLevel {
   return "stale";
 }
 
+/**
+ * A valuation snapshot ages in weeks: Yahoo's fundamentals only move when a
+ * company reports, so a 14-day-old row is still the right row. Thresholds mirror
+ * FUNDAMENTALS_MAX_AGE_DAYS in backend/config.py.
+ */
+export function fundamentalsLevel(freshness: Freshness, now: Date): FreshnessLevel {
+  if (freshness.fundamentals === 0) return "missing";
+  if (freshness.fundamentalsPct < 60) return "stale";
+  const hours = hoursBetween(freshness.fundamentalsAge, now);
+  if (hours === null) return "ageing";
+  if (hours <= 14 * 24) return "fresh";
+  if (hours <= 35 * 24) return "ageing";
+  return "stale";
+}
+
+/** Event reads are a backfill over the news store, so the bar is coverage, not time. */
+export function analysisLevel(freshness: Freshness): FreshnessLevel {
+  if (freshness.newsRows === 0 || freshness.analysed === 0) return "missing";
+  const pct = (freshness.analysed / freshness.newsRows) * 100;
+  if (pct >= 95) return "fresh";
+  if (pct >= 60) return "ageing";
+  return "stale";
+}
+
 export function worst(...levels: FreshnessLevel[]): FreshnessLevel {
   return levels.reduce((worstSoFar, level) => (RANK[level] > RANK[worstSoFar] ? level : worstSoFar));
 }
@@ -64,6 +88,10 @@ export interface FreshnessView {
   price: FreshnessLevel;
   news: FreshnessLevel;
   coverage: FreshnessLevel;
+  fundamentals: FreshnessLevel;
+  analyses: FreshnessLevel;
+  /** Depth on its own: the store is usable without it, so it never drives `overall`. */
+  depth: FreshnessLevel;
   /** Plain-language reasons the board may be lying to the user, newest first. */
   problems: string[];
 }
@@ -72,6 +100,8 @@ export function evaluate(freshness: Freshness, now: Date): FreshnessView {
   const price = priceLevel(freshness, now);
   const news = newsLevel(freshness, now);
   const coverage = coverageLevel(freshness);
+  const fundamentals = fundamentalsLevel(freshness, now);
+  const analyses = analysisLevel(freshness);
   const problems: string[] = [];
 
   if (!freshness.lastSession) {
@@ -96,8 +126,44 @@ export function evaluate(freshness: Freshness, now: Date): FreshnessView {
       `${freshness.newsRows - freshness.newsMapped} news rows are not mapped to any symbol.`,
     );
   }
+  if (freshness.fundamentals === 0) {
+    problems.push(
+      "No fundamentals snapshot — valuation panels and results-day alerts stay empty until jobs.update_fundamentals runs.",
+    );
+  } else {
+    if (freshness.stocksActive > 0 && freshness.fundamentalsPct < 99.5) {
+      problems.push(
+        `${freshness.stocksActive - freshness.fundamentals} of ${freshness.stocksActive} symbols have no fundamentals row.`,
+      );
+    }
+    const ageDays = hoursBetween(freshness.fundamentalsAge, now);
+    if (ageDays !== null && fundamentals !== "fresh") {
+      problems.push(
+        `Fundamentals snapshot is ${Math.floor(ageDays / 24)} days old — re-run jobs.update_fundamentals.`,
+      );
+    }
+    if (freshness.earningsRows === 0) {
+      problems.push("No earnings-vs-estimate rows — results_beat and results_miss can not fire.");
+    }
+  }
+  if (freshness.newsRows > 0 && freshness.analysed === 0) {
+    problems.push("No story has an event read — run jobs.classify_news to power the filters.");
+  } else if (freshness.analysed < freshness.newsRows) {
+    problems.push(
+      `${freshness.newsRows - freshness.analysed} of ${freshness.newsRows} stories have no event read — re-run jobs.classify_news.`,
+    );
+  }
 
-  return { overall: worst(price, news, coverage), price, news, coverage, problems };
+  return {
+    overall: worst(price, news, coverage),
+    price,
+    news,
+    coverage,
+    fundamentals,
+    analyses,
+    depth: worst(fundamentals, analyses),
+    problems,
+  };
 }
 
 export const LEVEL_TONE: Record<FreshnessLevel, string> = {

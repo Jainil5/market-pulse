@@ -20,6 +20,8 @@ const SUGGESTIONS = [
   "Summarise the latest exchange filings for TATASTEEL",
   "Which sectors are strongest in the last session?",
   "Any volume spikes worth checking?",
+  "Did anyone beat or miss estimates in the last few days?",
+  "How does RELIANCE's valuation compare with its earnings history?",
 ];
 
 /**
@@ -229,7 +231,11 @@ export function ResearchChat({ focusSymbol = "" }: { focusSymbol?: string }) {
             <li>Latest close, 1D/1W move, volume vs 20-session average.</li>
             <li>
               Ingested news with source links and how each item was mapped — including BSE/NSE
-              filings.
+              filings, plus the keyword event read (type, sentiment, P1–P5 importance).
+            </li>
+            <li>
+              Yahoo fundamentals snapshot (market cap, P/E, P/B, ROE, margins, cash vs debt) and
+              estimate-vs-actual EPS for quarters already reported and the one ahead.
             </li>
             <li>Nothing live: intraday prices stay in TradingView.</li>
           </ul>

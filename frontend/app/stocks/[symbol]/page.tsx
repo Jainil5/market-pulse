@@ -8,6 +8,7 @@ import {
   Gauge,
   Newspaper,
 } from "lucide-react";
+import { EarningsHistory, FundamentalsPanel } from "@/components/fundamentals";
 import { SymbolNews } from "@/components/news-board";
 import { MiniQuoteList } from "@/components/quotes-table";
 import { SymbolActions } from "@/components/symbol-actions";
@@ -23,6 +24,8 @@ import { Panel, Pill, StatTile } from "@/components/ui-kit";
 import { EmptyState } from "@/components/setup-notice";
 import {
   getCandles,
+  getEarningsForSymbol,
+  getFundamentalsForSymbol,
   getNews,
   getQuote,
   getQuotes,
@@ -58,11 +61,13 @@ export default async function StockDetailPage({ params }: PageProps) {
   if (!stock) notFound();
 
   const key = stock.symbol.toUpperCase();
-  const [quote, quoteMap, candles, news] = await Promise.all([
+  const [quote, quoteMap, candles, news, fundamentals, earnings] = await Promise.all([
     getQuote(stock.symbol),
     getQuotes(),
     getCandles(stock.stock_id, 260),
     getNews(1500),
+    getFundamentalsForSymbol(stock.symbol),
+    getEarningsForSymbol(stock.symbol, 8),
   ]);
   const mapped = news.filter((article) => article.symbols.includes(key));
   const filings = mapped.filter((article) => article.mapping_method === "exchange_filing").length;
@@ -213,6 +218,35 @@ export default async function StockDetailPage({ params }: PageProps) {
 
       <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-3">
+          <Panel
+            title="Fundamentals"
+            subtitle="Valuation, quality and the last reported quarter — data/fundamentals.csv"
+            actions={
+              fundamentals ? (
+                <Pill tone="muted">{fundamentals.source ?? "provider"}</Pill>
+              ) : (
+                <Pill tone="warn">not fetched</Pill>
+              )
+            }
+          >
+            <FundamentalsPanel data={fundamentals} earnings={earnings} />
+          </Panel>
+
+          <Panel
+            title="Results vs estimates"
+            subtitle="EPS consensus against the reported number — data/earnings.csv"
+            actions={
+              <Link
+                href={`/alerts?symbol=${key}&kind=results_miss&value=5`}
+                className="text-[11px] text-[var(--brand)] hover:underline"
+              >
+                alert on a 5% miss
+              </Link>
+            }
+          >
+            <EarningsHistory rows={earnings} />
+          </Panel>
+
           <Panel
             title={`News mapped to ${stock.symbol}`}
             subtitle="Deduplicated rows from data/news/articles.csv — provider tickers, exchange filings and name matches"

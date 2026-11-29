@@ -19,6 +19,10 @@ load_dotenv(ROOT_DIR / ".env")
 DATA_DIR = Path(os.getenv("MARKETPULSE_DATA_DIR", str(ROOT_DIR / "data")))
 STOCKS_FILE = DATA_DIR / "stocks.csv"
 PRICE_DIR = DATA_DIR / "prices"
+# Fundamentals snapshot (one row per symbol) and earnings history (one row per
+# symbol/report date) — see services/market_data/fetch_fundamentals.
+FUNDAMENTALS_FILE = DATA_DIR / "fundamentals.csv"
+EARNINGS_FILE = DATA_DIR / "earnings.csv"
 
 # ---------------------------------------------------------------------------
 # Stock universe sources (NSE archives CSVs)
@@ -46,6 +50,8 @@ NSE_HEADERS = {
 PRICE_BACKFILL_YEARS = int(os.getenv("PRICE_BACKFILL_YEARS", "1"))
 FETCH_MAX_RETRIES = int(os.getenv("FETCH_MAX_RETRIES", "3"))
 FETCH_BACKOFF_BASE_SECONDS = float(os.getenv("FETCH_BACKOFF_BASE_SECONDS", "2"))
+# Politeness delay between Yahoo fundamentals calls, in seconds.
+FUNDAMENTALS_REQUEST_INTERVAL = float(os.getenv("FUNDAMENTALS_REQUEST_INTERVAL", "0.35"))
 
 # ---------------------------------------------------------------------------
 # News ingestion (keyless open sources) — CSV store in data/news/
@@ -63,6 +69,15 @@ NEWS_MAX_PER_QUERY = int(os.getenv("NEWS_MAX_PER_QUERY", "15"))
 NEWS_REQUEST_INTERVAL = float(os.getenv("NEWS_REQUEST_INTERVAL", "0.5"))
 # Articles older than this are pruned from the CSV store.
 NEWS_MAX_AGE_DAYS = int(os.getenv("NEWS_MAX_AGE_DAYS", "30"))
+# Machine readings of each article (event type, sentiment, importance).
+NEWS_ANALYSIS_FILE = NEWS_DIR / "analyses.csv"
+# Optional OpenAI-compatible endpoint for event classification. Without a key the
+# classifier stays on its keyword rules and records method="rules" per article.
+NEWS_LLM_URL = os.getenv("NEWS_LLM_URL", "https://api.openai.com/v1/chat/completions")
+NEWS_LLM_API_KEY = os.getenv("NEWS_LLM_API_KEY", "")
+NEWS_LLM_MODEL = os.getenv("NEWS_LLM_MODEL", "gpt-4o-mini")
+# How stale the fundamentals snapshot is allowed to get before status warns.
+FUNDAMENTALS_MAX_AGE_DAYS = int(os.getenv("FUNDAMENTALS_MAX_AGE_DAYS", "14"))
 
 # ---------------------------------------------------------------------------
 # BSE corporate announcements (scraped with Scrapling's stealth browser)

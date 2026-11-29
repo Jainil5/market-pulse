@@ -11,7 +11,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from services.alerts.rules import NUMERIC_KINDS, AlertRule
+from services.alerts.board import RESULTS_WINDOW_DAYS, day_gap
+from services.alerts.rules import NUMERIC_KINDS, SURPRISE_KINDS, AlertRule
 from services.market_data.read import Quote
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,9 @@ class Evaluation:
     detail: str
     observed: float | int | None = None
     news: list[dict] = field(default_factory=list)
+    # Results-day kinds record which report they fired on, so the same EPS
+    # number can never be emailed twice.
+    report_date: str | None = None
     # Set by evaluate_rules() when the rule fires; used as the delivery dedupe key.
     key: str | None = None
 
@@ -40,8 +44,11 @@ class Evaluation:
 
         Price/change/volume rules key on the session date so a symbol crossing
         the level twice in one session is a single alert; news rules key on the
-        story hash, so one story is one alert no matter how many runs see it.
+        story hash, so one story is one alert no matter how many runs see it;
+        results rules key on the report date, which is one alert per quarter.
         """
+        if self.rule.kind in SURPRISE_KINDS:
+            return f"{self.rule.id}:{self.rule.kind}:{self.report_date or 'unknown-report'}"
         if self.rule.kind in NUMERIC_KINDS:
             return f"{self.rule.id}:{self.rule.kind}:{session or 'unknown-session'}"
         hashes = sorted(
@@ -60,14 +67,88 @@ def _no_price(rule: AlertRule) -> Evaluation:
     )
 
 
+def _results_rule(
+    rule: AlertRule,
+    quote: Quote | None,
+    rows: list[dict],
+    session: str | None,
+) -> Evaluation:
+    """Compare the newest reported EPS against what was estimated."""
+    if not rows:
+        return Evaluation(
+            rule=rule,
+            state=STALE,
+            detail=(
+                f"{rule.symbol} has no earnings rows in data/earnings.csv yet — run the "
+                "fundamentals job"
+            ),
+        )
+    reported = next((row for row in rows if row["reported"] and row["surprise_pct"] is not None),
+                    None)
+    if reported is None:
+        return Evaluation(
+            rule=rule,
+            state=STALE,
+            detail=f"{rule.symbol} has no reported-vs-estimate row yet in data/earnings.csv",
+        )
+
+    surprise = float(reported["surprise_pct"])
+    threshold = abs(float(rule.value))
+    gap = day_gap(session, reported["report_date"])
+    if gap is not None and gap > RESULTS_WINDOW_DAYS:
+        return Evaluation(
+            rule=rule,
+            state=WATCHING,
+            detail=(
+                f"Last result on {reported['report_date']} was {surprise:+.1f}% "
+                f"(needs ±{threshold:g}%) — outside the {RESULTS_WINDOW_DAYS}-day results window"
+            ),
+            observed=surprise,
+            report_date=reported["report_date"],
+        )
+
+    estimate, actual = reported["eps_estimate"], reported["eps_actual"]
+    if estimate is None or actual is None:
+        comparison = f"EPS surprise {surprise:+.1f}%"
+    else:
+        comparison = f"EPS ₹{actual:,.2f} vs ₹{estimate:,.2f} estimated ({surprise:+.1f}%)"
+    reaction = (
+        f", stock {quote.day_change_pct:+.2f}% that session"
+        if quote and quote.day_change_pct is not None and quote.last_date == reported["report_date"]
+        else ""
+    )
+    hit = surprise >= threshold if rule.kind == "results_beat" else surprise <= -threshold
+    if hit:
+        edge = "at/above" if rule.kind == "results_beat" else "at/below"
+        note = f"{edge} ±{threshold:g}%"
+    else:
+        word = "beat" if rule.kind == "results_beat" else "miss"
+        note = f"needs ±{threshold:g}% {word}"
+    return Evaluation(
+        rule=rule,
+        state=TRIGGERED if hit else WATCHING,
+        detail=f"{reported['report_date']}: {comparison}{reaction} — {note}",
+        observed=surprise,
+        report_date=reported["report_date"],
+    )
+
+
 def evaluate_rule(
-    rule: AlertRule, quotes: dict[str, Quote], news: list[dict]
+    rule: AlertRule,
+    quotes: dict[str, Quote],
+    news: list[dict],
+    *,
+    earnings: dict[str, list[dict]] | None = None,
+    session: str | None = None,
 ) -> Evaluation:
     if not rule.active:
         return Evaluation(rule=rule, state=STALE, detail="Paused", observed=None)
 
     quote = quotes.get(rule.symbol.upper())
     matched = [item for item in news if rule.symbol.upper() in item["symbols"]]
+
+    if rule.kind in SURPRISE_KINDS:
+        return _results_rule(rule, quote, (earnings or {}).get(rule.symbol.upper(), []), session)
 
     if rule.kind in {"price_above", "price_below"}:
         if not quote:
@@ -150,6 +231,7 @@ def evaluate_rules(
     *,
     seen: set[str] | None = None,
     session: str | None = None,
+    earnings: dict[str, list[dict]] | None = None,
 ) -> dict[str, Any]:
     """Evaluate every rule and split into what is new, suppressed and watching.
 
@@ -161,7 +243,7 @@ def evaluate_rules(
     counts = {TRIGGERED: 0, WATCHING: 0, STALE: 0}
 
     for rule in rules:
-        evaluation = evaluate_rule(rule, quotes, news)
+        evaluation = evaluate_rule(rule, quotes, news, earnings=earnings, session=session)
         counts[evaluation.state] += 1
         if not evaluation.triggered:
             continue

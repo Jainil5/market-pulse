@@ -136,10 +136,13 @@ export function Pill({
   children,
   tone = "muted",
   className,
+  title,
 }: {
   children: ReactNode;
   tone?: "muted" | "brand" | "up" | "down" | "warn";
   className?: string;
+  /** Hover explanation — used by the event chips to show how they were classified. */
+  title?: string;
 }) {
   const tones = {
     muted: "bg-[var(--secondary)] text-[var(--muted-foreground)]",
@@ -150,6 +153,7 @@ export function Pill({
   } as const;
   return (
     <span
+      title={title}
       className={cn(
         "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium",
         tones[tone],

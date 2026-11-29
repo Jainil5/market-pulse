@@ -15,7 +15,10 @@ logger = logging.getLogger(__name__)
 
 NUMERIC_KINDS = {"price_above", "price_below", "change_up", "change_down", "volume_spike"}
 TEXT_KINDS = {"news_keyword", "news_source"}
-ALL_KINDS = NUMERIC_KINDS | TEXT_KINDS
+# Results-day kinds: numeric threshold (minimum surprise %), but they dedupe per
+# report date rather than per session, so they are not in NUMERIC_KINDS.
+SURPRISE_KINDS = {"results_beat", "results_miss"}
+ALL_KINDS = NUMERIC_KINDS | TEXT_KINDS | SURPRISE_KINDS
 
 CHANNEL_LABELS = {
     "app": "In-app board",
@@ -49,7 +52,7 @@ class AlertRule:
             return f"{self.symbol}: news matching “{self.text}”"
         if self.kind == "volume_spike":
             unit = "× avg volume"
-        elif self.kind.startswith("change"):
+        elif self.kind.startswith("change") or self.kind in SURPRISE_KINDS:
             unit = "%"
         else:
             unit = "₹"
@@ -83,7 +86,7 @@ def parse_rule(payload: Any, *, user_id: str | None = None) -> AlertRule | None:
         return None
 
     raw_value = payload.get("value")
-    if kind in NUMERIC_KINDS:
+    if kind in NUMERIC_KINDS | SURPRISE_KINDS:
         try:
             value: float | str = float(raw_value)
         except (TypeError, ValueError):

@@ -19,12 +19,10 @@ import logging
 import sys
 import time
 
-import pandas as pd
-
 from config import DEFAULT_UNIVERSE, NEWS_FILE, PRICE_DIR, STOCKS_FILE
 from db.sync import run_sync
 from services.market_data.fetch_prices import update_all_prices
-from services.market_data.fetch_stocks import update_stock_master
+from services.market_data.fetch_stocks import select_stocks, update_stock_master
 from services.market_data.status import update_status
 
 logger = logging.getLogger("jobs.update_market_data")
@@ -55,14 +53,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _selected(stocks: pd.DataFrame, symbols: list[str] | None, limit: int | None) -> pd.DataFrame:
-    active = stocks[stocks["is_active"] == True]  # noqa: E712
-    if symbols:
-        wanted = {symbol.strip().upper() for symbol in symbols}
-        return active[active["symbol"].astype(str).str.upper().isin(wanted)]
-    return active.head(limit) if limit else active
-
-
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -81,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     if not args.skip_prices:
-        selected = _selected(stocks, symbols, args.limit)
+        selected = select_stocks(stocks, symbols, args.limit)
         summary = update_all_prices(selected, price_dir=PRICE_DIR)
         errors = summary.pop("errors", [])
         runs["update_market_data"]["summary"].update(summary)

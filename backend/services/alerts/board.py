@@ -10,12 +10,15 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Iterable
+from datetime import datetime
 
 from services.market_data.read import Quote
 
 logger = logging.getLogger(__name__)
 
 TOP_N = 5
+# How recent a report has to be before the board calls it a results day.
+RESULTS_WINDOW_DAYS = 4
 
 
 def market_session(quotes: dict[str, Quote]) -> str | None:
@@ -95,11 +98,81 @@ def focus_rows(
     return rows[:limit]
 
 
+def day_gap(session: str | None, day: str) -> int | None:
+    """Whole days from ``day`` to ``session``; None when either is unusable."""
+    if not session:
+        return None
+    try:
+        first = datetime.strptime(str(session)[:10], "%Y-%m-%d")
+        second = datetime.strptime(str(day)[:10], "%Y-%m-%d")
+    except ValueError:
+        return None
+    return (first - second).days
+
+
+def _surprise_text(report: dict) -> str | None:
+    """``EPS ₹50.00 vs ₹45.00 est (+11.1%)`` — or None if there is no comparison."""
+    estimate, actual, surprise = (
+        report.get("eps_estimate"), report.get("eps_actual"), report.get("surprise_pct")
+    )
+    if surprise is None:
+        return None
+    if estimate is None or actual is None:
+        return f"surprise {surprise:+.1f}%"
+    return f"EPS ₹{actual:,.2f} vs ₹{estimate:,.2f} est ({surprise:+.1f}%)"
+
+
+def results_rows(
+    earnings: dict[str, list[dict]],
+    session: str | None,
+    window_days: int = RESULTS_WINDOW_DAYS,
+) -> list[tuple[str, str]]:
+    """Companies that reported inside the results window, biggest surprise first."""
+    rows: list[tuple[float, str, str]] = []
+    for symbol, reports in (earnings or {}).items():
+        for report in reports:
+            if not report.get("reported"):
+                continue
+            gap = day_gap(session, report["report_date"])
+            if gap is not None and gap > window_days:
+                continue
+            text = _surprise_text(report)
+            if text:
+                rows.append((abs(float(report["surprise_pct"])), symbol, f"{text} · "
+                             f"{report['report_date']}"))
+    rows.sort(key=lambda row: (-row[0], row[1]))
+    return [(symbol, text) for _, symbol, text in rows]
+
+
+def upcoming_rows(
+    earnings: dict[str, list[dict]], session: str | None, top: int = 4
+) -> list[tuple[str, str]]:
+    """The next scheduled reports, so the digest says what to watch for."""
+    rows: list[tuple[str, str]] = []
+    for symbol, reports in (earnings or {}).items():
+        for report in reports:
+            if report.get("reported"):
+                continue
+            gap = day_gap(session, report["report_date"])
+            if gap is not None and gap > 0:
+                continue  # already in the past
+            estimate = report.get("eps_estimate")
+            rows.append((
+                report["report_date"],
+                symbol,
+                f"consensus ₹{estimate:,.2f}" if estimate is not None else "date set",
+            ))
+            break
+    rows.sort()
+    return [(f"{symbol} {date}", text) for date, symbol, text in rows[:top]]
+
+
 def build_board(
     quotes: dict[str, Quote],
     news: list[dict],
     watch: Iterable[str] = (),
     top: int = TOP_N,
+    earnings: dict[str, list[dict]] | None = None,
 ) -> dict:
     gainers, losers = _sorted_movers(quotes, top)
     index = news_by_symbol(news)
@@ -111,4 +184,6 @@ def build_board(
         "spikes": volume_spikes(quotes, top),
         "focus": focus_rows(watch, quotes, index),
         "news_counts": {"rows": len(news), "symbols": len(index)},
+        "results": results_rows(earnings or {}, market_session(quotes)),
+        "upcoming": upcoming_rows(earnings or {}, market_session(quotes)),
     }

@@ -26,10 +26,26 @@ research chat around TradingView's own chart widgets and deep links.
   list (`mapping_method=exchange_filing`, relevance 1.0).
 - Everything runs on the local CSV store in `data/` — no database required
   to use the app today: 200/200 Nifty 200 symbols with a year of daily candles
-  (~49k rows) and the current news window.
+  (~49k rows), the current news window, a fundamentals snapshot per symbol
+  (`fundamentals.csv`) and its earnings history (`earnings.csv`, ~4.3k
+  estimate-vs-actual rows).
+- Fundamentals + the earnings calendar from Yahoo (`jobs.update_fundamentals`):
+  market cap, P/E (trailing and forward), P/B, ROE, margins, cash vs debt,
+  dividend yield, plus last-reported and next-scheduled EPS with consensus — so
+  results day can be judged against expectations, not just against the price.
+- **Results-day alerts** (`results_beat` / `results_miss`): fire when a reported
+  EPS beats or misses consensus by a threshold, deduped once per quarter
+  (`rule:results_beat:report_date`) and only inside a 4-day window around the
+  report, so an old quarter cannot fire today.
+- Keyless **news event classification** (`jobs.classify_news`): 17 event types
+  (results, guidance, order win, capex, buyback, M&A, regulatory, …), sentiment
+  and a P1–P5 importance rating, from keyword rules by default and from an
+  optional OpenAI-compatible model when `NEWS_LLM_API_KEY` is set — each row
+  records which method read it and the phrase it matched.
 - The pipeline writes its own health report (`data/status.json`): universe
-  coverage, last session, symbols behind, rows per news source and the last
-  runs of every job. The frontend shows it as a freshness chip in the top bar
+  coverage, last session, symbols behind, rows per news source, fundamentals
+  coverage/age, how many stories carry an event read and the last runs of every
+  job. The frontend shows it as a freshness chip in the top bar
   and a full `/status` page, and
   `python -m jobs.update_status --check` turns it into a CI/cron gate.
 - Next.js 16 frontend in TradingView's dark theme, reading those CSVs
@@ -40,24 +56,27 @@ research chat around TradingView's own chart widgets and deep links.
   - **Stock directory** — searchable board with sector chips, sortable
     quotes table, sparklines, volume-spike flags, movers/most-traded panels.
   - **Stock detail pages** — snapshot tiles, live TradingView strip and chart,
-    disclosures for that symbol, sector peers, 52-week/volume sheet, and
-    one-click alert shortcuts.
+    fundamentals panel (valuation, quality, cash) with the quarter-by-quarter
+    estimate-vs-actual table, disclosures for that symbol, sector peers,
+    52-week/volume sheet, and one-click alert shortcuts.
   - **Watchlists** — multiple browser-local lists, seed-from-gainers, news
     counts per symbol, export.
   - **Portfolio dashboard** — holdings book, valuation vs. last close,
     overall/day P&L, allocation and sector-exposure bars.
-  - **Alert creation interface** — price/change/volume/news rules evaluated
-    against the current snapshot, with triggered/watching/needs-data status, and
-    an export the delivery worker reads.
+  - **Alert creation interface** — price/change/volume/news/results rules
+    evaluated against the current snapshot, with triggered/watching/needs-data
+    status, and an export the delivery worker reads.
   - **Alert delivery + daily digest** — `jobs.deliver_alerts` sends email for
     rules that newly fired (deduped per session/story) and `jobs.send_digest`
     sends the close-of-day board; both default to an on-disk outbox so they run
     with no credentials. See [Alert delivery](#5-alert-delivery-and-the-daily-digest).
   - **News dashboard** — day-grouped feed with text, symbol, source, mapping
-    method and relevance filters plus load-more paging.
+    method, relevance and **event-type** filters; every story shows its event
+    pill, sentiment tone and importance, with the matching phrase on hover.
   - **AI research chat** — `/api/research` grounds the question in the CSV
-    snapshot; answers come from an LLM when `LLM_*` is configured, otherwise
-    from a local digest, always with citation chips.
+    snapshot — quotes, mapped news, valuation ratios and estimate-vs-actual EPS —
+    answers come from an LLM when `LLM_*` is configured, otherwise from a local
+    digest, always with citation chips.
 - Supabase migrations for the later database phase are ready in
   `supabase/` (stocks, OHLCV, news, watchlists, notification queue, alert rules
   and a fire log, all with owner-only RLS) — applied whenever you decide to move
@@ -71,9 +90,11 @@ research chat around TradingView's own chart widgets and deep links.
   the others as not built rather than silently dropping them).
 - Intraday alert ticks — delivery today follows the daily close, so minute-level
   triggers still belong in TradingView's own alerts.
-- AI event classification, sentiment, and summaries with provenance.
-- Fundamentals (revenue/EPS/margins) in the store, so results-day alerts can
-  compare against expectations.
+- Our own charting instead of an embed — candlesticks from the CSV store
+  (`lightweight-charts`), saved layouts and multi-pane indicators. Until then
+  every chart is TradingView's widget, which is why the app is a companion to it
+  rather than a replacement.
+- News summaries with provenance (the event read ships; per-story abstracts don't).
 - Supabase migration from the CSV store (schema + `--sync` already built).
 - Probability forecasts — experimental until robustly validated.
 
@@ -82,15 +103,17 @@ research chat around TradingView's own chart widgets and deep links.
 ```
 NSE / market data providers (yfinance)
 Google News RSS / yfinance / GDELT / BSE disclosures (news)
+Yahoo quote summary + earnings calendar (fundamentals)
         |
         v
 backend/ (Python jobs)          data/ (CSV store)         frontend/ (Next.js)
 fetch -> validate ----------->  stocks.csv                reads CSVs directly
                                 prices/{id}_{name}.csv --> overview / stocks /
-                                news/articles.csv             detail / watchlist /
-                                                              portfolio / news /
-                                                              alerts / research
-                                                            + TradingView widgets
+                                fundamentals.csv            detail / watchlist /
+                                earnings.csv                portfolio / news /
+                                news/articles.csv           alerts / research
+                                news/analyses.csv         + TradingView widgets
+                                status.json
 ```
 
 The app is intentionally CSV-first: the pipeline owns ingestion and
@@ -107,12 +130,15 @@ that day.
 
 ```
 backend/           Python 3.11 pipeline (jobs/scripts, no HTTP API)
-  jobs/            entrypoints (update_market_data, update_news, update_status,
+  jobs/            entrypoints (update_market_data, update_fundamentals,
+                   update_news, classify_news, update_status,
                    deliver_alerts, send_digest)
-  services/        market_data: fetch_stocks, fetch_prices, validate, status,
-                   read (CSV store -> quotes/news for the jobs)
+  services/        market_data: fetch_stocks, fetch_prices, fetch_fundamentals,
+                   validate, status, read (CSV store -> quotes/news/earnings
+                   for the jobs)
                    news: providers (google_news/yfinance/gdelt/bse_corporate),
-                   bse_corporate scraper, fetch_news
+                   bse_corporate scraper, fetch_news, classify (event rules +
+                   optional LLM read)
                    alerts: rules, engine, board, templates, delivery, recipients
   db/              Supabase client + CSV->Supabase sync
   tests/           pytest suite (network mocked)
@@ -120,13 +146,15 @@ frontend/          Next.js App Router + Tailwind + shadcn/ui + Recharts
   app/             pages (below) + api/research + api/symbols + api/status
   components/      shell (nav rail, top bar, index strip, symbol search),
                    boards (stock/news/watchlist/portfolio/alert/research),
+                   fundamentals panel + earnings history,
                    trading-view widgets, ui primitives
   lib/             csv-store reader, market aggregations, alerts + portfolio
                    math, freshness view, TradingView helpers, localStorage hooks,
                    optional Supabase client, formatters
 supabase/          SQL migrations + setup guide (apply manually)
 docs/              design specs
-data/              gitignored local CSV store (stocks.csv, prices/, news/)
+data/              gitignored local CSV store (stocks.csv, prices/, news/,
+                   fundamentals.csv, earnings.csv, status.json)
 ```
 
 ## Frontend (Market Intelligence)
@@ -138,13 +166,13 @@ server and renders the intelligence layer. No database, no backend API process.
 |---|---|
 | `/` | Market overview: session tiles, advance/decline breadth, sector heat, top gainers/losers, volume spikes, newest disclosures, index tape, events calendar. |
 | `/stocks` | Stock directory: search, sector chips, sortable quotes table with sparklines and spike flags, biggest movers / most-traded panels, plus a link to TradingView's own screener. |
-| `/stocks/[symbol]` | Detail page: snapshot tiles, TradingView symbol strip + advanced chart (Recharts fallback), per-symbol disclosures, sector peers, news timeline, technical gauge, alert shortcuts. |
+| `/stocks/[symbol]` | Detail page: snapshot tiles, TradingView symbol strip + advanced chart (Recharts fallback), fundamentals panel and estimate-vs-actual earnings history, per-symbol disclosures, sector peers, news timeline, technical gauge, alert shortcuts. |
 | `/watchlist` | Multiple watchlists with news counts, alert links, seed-from-gainers, export. |
 | `/portfolio` | Holdings book with last-close valuation, overall/day P&L, weight and sector-exposure bars. |
-| `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method and relevance, with paging. |
-| `/alerts` | Alert board + creation: rule form, bulk add, triggered/watching/needs-data states, rules export for the worker, optional cloud sign-in to sync rules. |
+| `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method, relevance and event type, with paging and a classifier read of the corpus (event mix, P4+ stories). |
+| `/alerts` | Alert board + creation: rule form (price, move, volume, news, results beat/miss), bulk add, triggered/watching/needs-data states, results and upcoming-report sections, rules export for the worker, optional cloud sign-in to sync rules. |
 | `/research` | AI research chat grounded in the CSV snapshot, with citation chips and a local-digest fallback. |
-| `/status` | Data-store diagnostics: coverage, session spread, source mix, job history, and what to run to fix gaps. |
+| `/status` | Data-store diagnostics: coverage, session spread, source mix, fundamentals and event-read depth, job history, and what to run to fix gaps. |
 | `/api/research` | Server route that builds grounding, calls the LLM when configured, returns `{mode, reply, citations}`. |
 | `/api/symbols` | Symbol lookup used by the nav search. |
 | `/api/status` | Freshness report for the top-bar chip (the shell reads no data itself). |
@@ -154,8 +182,9 @@ market watch are TradingView's own embeddable widgets (`NSE:` prefixed), and
 every stock page deep-links into the user's TradingView layout. Market
 Intelligence contributes what TradingView does not do for Indian
 disclosures here: the stock master, the news/filings corpus, the mapping of a
-story to its symbols, alert rules evaluated against that corpus, the portfolio
-book, and a research assistant grounded in the local data.
+story to its symbols, the event read over that corpus, estimate-vs-actual EPS for
+results day, alert rules evaluated against all of it, the portfolio book, and a
+research assistant grounded in the local data.
 
 **Where state lives.** Prices, news and the stock master come from the server
 (CSVs). Watchlists, portfolio holdings, alert rules and the research thread are
@@ -282,13 +311,49 @@ cd backend && source .venv/bin/activate
 python -m jobs.update_market_data --fail-on-error       # all 200 active symbols
 python -m jobs.update_market_data --symbols RELIANCE,TCS # targeted retry
 python -m jobs.update_news --fail-on-error
-python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84
+python -m jobs.update_fundamentals --fail-on-error       # valuation + earnings
+python -m jobs.classify_news                            # event reads
+python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84 \
+    --min-fundamentals-coverage 50 --max-fundamentals-age-days 21
 ```
+
+#### Fundamentals and event reads
+
+```bash
+cd backend && source .venv/bin/activate
+
+# First 10 symbols only, and a targeted retry
+python -m jobs.update_fundamentals --limit 10
+python -m jobs.update_fundamentals --symbols RELIANCE,HDFCBANK
+
+# Classify the whole store, keyword rules only (no LLM call)
+python -m jobs.classify_news --force --no-llm
+
+# Newest 50 stories, one model request per 25 (needs NEWS_LLM_API_KEY)
+python -m jobs.classify_news --limit 50 --batch-size 25
+```
+
+`update_fundamentals` pulls Yahoo's quote summary and earnings calendar per
+symbol into `data/fundamentals.csv` (one row per symbol, `fetched_at` dates the
+snapshot) and `data/earnings.csv` (one row per quarter: `report_date`,
+`eps_estimate`, `eps_actual`, `surprise_pct`). Reruns merge rather than
+duplicate, so a partial failure keeps what already worked. A full 200-symbol
+sweep takes ~2.5 minutes at the default 0.35s request interval.
+
+`classify_news` writes `data/news/analyses.csv` — one row per `canonical_hash`
+with `event_type`, `sentiment`, `importance` (1–5), `confidence`, `method`
+(`rules` or `llm`), `model` and the `rationale` phrase that matched. It is
+incremental (only stories it has not read), prunes rows for stories that left
+the feed, and falls back to keyword rules per story if the model call fails or
+returns something unparseable. With no `NEWS_LLM_API_KEY` it never makes a
+network call.
 
 `--fail-on-error` exits 1 when any symbol or provider call failed, and
 `update_status --check` exits 1 when the store itself is unhealthy — that is what
 `.github/workflows/data-refresh.yml` runs on a schedule (16:15 and 09:15 IST,
-Mon–Fri). It uploads the CSV store as an artifact; the optional
+Mon–Fri). The fundamentals sweep there runs weekly (post-close Monday) unless you
+dispatch it with `refresh_fundamentals`, and the depth gates only apply once a
+snapshot exists. It uploads the CSV store as an artifact; the optional
 `data-snapshot` branch push is off unless you run the workflow manually with
 `push_data` checked.
 
@@ -317,7 +382,8 @@ python -m jobs.send_digest    --from-db
 What decides whether a message goes out:
 
 - **One idempotency key per fire** — `rule:kind:session_date` for price/change/
-  volume rules and `rule:kind:story_hash` for news rules, recorded in
+  volume rules, `rule:kind:story_hash` for news rules and `rule:kind:report_date`
+  for results rules (one email per quarter, not one per session), recorded in
   `data/alerts/delivered.json`. Re-running the job is silent; a new session, or a
   genuinely new story, fires again. A failed send is *not* recorded, so the next
   run retries it.
@@ -327,14 +393,17 @@ What decides whether a message goes out:
   `telegram` and `webhook` return an explicit "not implemented" error instead of
   pretending to send.
 - **Honest states**: a symbol with no rows in `data/prices/` counts as "needs
-  data", never as a passed alert, and each email carries the counts
-  (`3 watching, 1 need data`) so a quiet run looks quiet.
+  data", never as a passed alert, a results rule with no `data/earnings.csv` row
+  (or no estimate to compare against) reads as "needs data" too, and a report
+  older than the 4-day window reads as "watching" rather than firing — each email
+  carries the counts (`3 watching, 1 need data`) so a quiet run looks quiet.
 - **Cron flags**: `--channels email`, `--session YYYY-MM-DD`, `--dry-run`,
   `--force`, `--fail-on-error`.
 
-The digest is the retention half of this: breadth, top movers, volume spikes and
-the symbols your rules/watchlist cover, sent once per session
-(`digest:<owner>:<session>` dedupe key).
+The digest is the retention half of this: breadth, top movers, volume spikes, the
+results that landed in the last 4 days with EPS vs consensus, the next names on
+the earnings calendar, and the symbols your rules/watchlist cover — sent once per
+session (`digest:<owner>:<session>` dedupe key).
 
 `data-refresh.yml` runs both jobs after a healthy refresh once the delivery
 secrets exist; with none set the steps skip and the run stays data-only.
@@ -353,6 +422,13 @@ the delivery worker and `/alerts` cloud sync use — the rest stay optional.
 - `.env.example` documents every variable; copy to `.env` (gitignored).
 - `frontend/.env.example` covers the frontend only (`MARKETPULSE_DATA_DIR`,
   `LLM_*` for `/research`); copy it to `frontend/.env.local`.
+- Fundamentals are keyless (Yahoo via `yfinance`) and throttled — tune with
+  `FUNDAMENTALS_REQUEST_INTERVAL` and decide when the store is too old with
+  `FUNDAMENTALS_MAX_AGE_DAYS`.
+- `NEWS_LLM_*` is optional and backend-only: `classify_news` runs entirely on
+  keyword rules when `NEWS_LLM_API_KEY` is unset, and falls back per story when a
+  model call fails. An OpenAI-compatible endpoint is assumed; the key never
+  reaches the frontend.
 - `SUPABASE_SERVICE_ROLE_KEY` stays server-side only (backend `.env`, GitHub
   Actions secrets). Never prefix it with `NEXT_PUBLIC_`.
 - `LLM_API_KEY` is read inside server code only (the `/api/research` route and
@@ -369,10 +445,14 @@ the delivery worker and `/alerts` cloud sync use — the rest stay optional.
 
 `.github/workflows/data-refresh.yml` runs the pipeline on market days, gates on
 the freshness report, then runs `jobs.deliver_alerts` and (on the post-close run)
-`jobs.send_digest`. It needs no secrets for the keyless sources or the default
-outbox transport; SMTP/Resend/Supabase keys only change *where* the messages
-land. `bse_corporate` is excluded because GitHub's datacenter IPs are blocked by
-Akamai (that source belongs on the India-based worker in Phase 3).
+`jobs.send_digest`. Between the news pass and the gate it runs `jobs.classify_news`
+every time and `jobs.update_fundamentals` once a week (or when dispatched with
+`refresh_fundamentals`). It needs no secrets for the keyless sources, the
+fundamentals sweep, the keyword classifier or the default outbox transport;
+SMTP/Resend/Supabase/`NEWS_LLM_*` keys only change *where* the messages land and
+*how* the stories get read. `bse_corporate` is excluded because GitHub's
+datacenter IPs are blocked by Akamai (that source belongs on the India-based
+worker in Phase 3).
 
 ## Roadmap
 
@@ -381,10 +461,11 @@ Akamai (that source belongs on the India-based worker in Phase 3).
 | 1 | Repo, pipeline foundation, CSV-first app shell | ✅ this release |
 | 2 | Scheduled OHLCV refresh (GitHub Actions), freshness checks | ✅ `data-refresh.yml` + `status.json` + `/status` |
 | 3 | News ingestion worker (Oracle Cloud) + checkpoints, alert delivery | 🚧 delivery is live (`jobs.deliver_alerts`, deduped, outbox/SMTP/Resend); the always-on scheduler and Telegram/webhook transports are next |
-| 4 | AI classification/summaries + news UI | 🚧 news dashboard and grounded `/research` chat are live; automated classification next |
+| 4 | AI classification/summaries + news UI | 🚧 event classification is live (`jobs.classify_news`: 17 event types, sentiment, P1–P5, rules by default / LLM when configured) plus the news UI and grounded `/research` chat; per-story summaries next |
 | 5 | Digests & notifications | ✅ `jobs.send_digest` — per-session board to email, deduped per owner |
 | 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
 | 7 | Prediction research (walk-forward eval, calibration) | gated on data quality |
+| 8 | Own charting layer — `lightweight-charts` candlesticks from the CSV store, saved layouts, multi-pane indicators | planned (charts are TradingView embeds until then) |
 
 Full product spec and design decisions:
 [`docs/superpowers/specs/`](docs/superpowers/specs/).

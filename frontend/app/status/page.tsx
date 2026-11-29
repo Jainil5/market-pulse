@@ -6,6 +6,7 @@ import { StatusDiagnosis } from "@/components/status-diagnosis";
 import { Panel, StatTile } from "@/components/ui-kit";
 import { formatDayLabel } from "@/lib/format";
 import { getFreshness, getDataStatus, getStatusReport } from "@/lib/csv-store";
+import { EVENT_LABELS } from "@/lib/types";
 
 export const instant = false;
 
@@ -78,6 +79,17 @@ export default async function StatusPage() {
           value={freshness.newsRows.toLocaleString("en-IN")}
           hint={`${freshness.newsMapped} mapped · ${freshness.newsSymbols} symbols covered`}
         />
+        <StatTile
+          label="Fundamentals"
+          value={`${freshness.fundamentalsPct}%`}
+          hint={`${freshness.fundamentals} of ${freshness.stocksActive} symbols`}
+          tone={freshness.fundamentalsPct >= 99.5 ? "up" : "neutral"}
+        />
+        <StatTile
+          label="Classified news"
+          value={freshness.analysed.toLocaleString("en-IN")}
+          hint={freshness.analysed ? `${freshness.events.length} event types` : "run jobs.classify_news"}
+        />
       </div>
 
       <Panel title="Verdict" subtitle="Judged in your browser against the current date">
@@ -145,6 +157,72 @@ export default async function StatusPage() {
           </p>
         </Panel>
       </div>
+
+      <Panel
+        title="Depth"
+        subtitle="How far past prices the store goes — fundamentals, results history and event reads"
+      >
+        <div className="grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <div className="mi-label">Valuation snapshots</div>
+            <div className="mt-0.5 tabular-nums">
+              {freshness.fundamentals} / {freshness.stocksActive} symbols
+            </div>
+            <div className="text-[11px] text-[var(--muted-foreground)]">
+              {freshness.fundamentalsAge
+                ? `newest fetch ${formatDayLabel(freshness.fundamentalsAge)}`
+                : "jobs.update_fundamentals has not run"}
+            </div>
+          </div>
+          <div>
+            <div className="mi-label">Earnings rows</div>
+            <div className="mt-0.5 tabular-nums">{freshness.earningsRows.toLocaleString("en-IN")}</div>
+            <div className="text-[11px] text-[var(--muted-foreground)]">
+              {freshness.nextReport
+                ? `next scheduled report ${freshness.nextReport}`
+                : "no scheduled reports"}
+            </div>
+          </div>
+          <div>
+            <div className="mi-label">Stories classified</div>
+            <div className="mt-0.5 tabular-nums">
+              {freshness.analysed.toLocaleString("en-IN")} / {freshness.newsRows.toLocaleString("en-IN")}
+            </div>
+            <div className="text-[11px] text-[var(--muted-foreground)]">
+              {report?.analyses?.important
+                ? `${report.analyses.important} rated importance 4+`
+                : "no high-importance reads yet"}
+            </div>
+          </div>
+          <div>
+            <div className="mi-label">Method</div>
+            <div className="mt-0.5">
+              {Object.keys(report?.analyses?.methods ?? {}).length
+                ? Object.entries(report?.analyses?.methods ?? {})
+                    .map(([method, rows]) => `${method} ${rows}`)
+                    .join(" · ")
+                : "—"}
+            </div>
+            <div className="text-[11px] text-[var(--muted-foreground)]">
+              rules = keyword layer (no key needed), llm = model-assisted
+            </div>
+          </div>
+        </div>
+        {freshness.events.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {freshness.events.map((entry) => (
+              <Link
+                key={entry.event}
+                href={`/news?event=${encodeURIComponent(entry.event)}`}
+                className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[11px] hover:border-[var(--brand)]"
+              >
+                {EVENT_LABELS[entry.event] ?? entry.event}
+                <span className="ml-1 tabular-nums text-[var(--muted-foreground)]">{entry.rows}</span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </Panel>
 
       {report && Object.keys(report.prices.sessions).length > 0 ? (
         <Panel title="Session spread" subtitle="How many symbols end on each date">
@@ -225,6 +303,8 @@ export default async function StatusPage() {
 {`cd backend && source .venv/bin/activate
 python -m jobs.update_market_data --fail-on-error
 python -m jobs.update_news --fail-on-error
+python -m jobs.update_fundamentals --fail-on-error   # weekly is enough
+python -m jobs.classify_news --fail-on-error         # keyless keyword layer
 python -m jobs.update_status --check --max-news-age-hours 36`}
           </pre>
           <p>

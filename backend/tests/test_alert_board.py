@@ -6,11 +6,15 @@ import pytest
 from services.alerts.board import (
     breadth,
     build_board,
+    day_gap,
     focus_rows,
     market_session,
     news_by_symbol,
+    results_rows,
+    upcoming_rows,
     volume_spikes,
 )
+from services.alerts.templates import digest_html, digest_text
 from services.market_data.read import Quote
 
 
@@ -82,3 +86,77 @@ class TestMovers:
 
     def test_news_index_skips_unmapped_rows(self):
         assert set(news_by_symbol(NEWS)) == {"UP", "FLAT"}
+
+
+def reports(**overrides):
+    """One earnings entry in read.load_earnings() shape."""
+    row = {
+        "symbol": "X", "report_date": "2026-11-26", "eps_estimate": 40.0, "eps_actual": 44.0,
+        "surprise_pct": 10.0, "reported": True,
+    }
+    row.update(overrides)
+    return row
+
+
+class TestResultsSection:
+    def test_fresh_reports_are_listed_biggest_surprise_first(self):
+        earnings = {
+            "small": [reports(symbol="small", surprise_pct=3.0, eps_actual=41.2)],
+            "big": [reports(symbol="big", surprise_pct=-12.5, eps_actual=35.0)],
+        }
+        rows = results_rows(earnings, "2026-11-27")
+        assert [symbol for symbol, _ in rows] == ["big", "small"]
+        assert rows[0][1].startswith("EPS ₹35.00 vs ₹40.00 est (-12.5%)")
+        assert rows[0][1].endswith("2026-11-26")
+
+    def test_old_and_unreported_rows_are_skipped(self):
+        earnings = {
+            "OLD": [reports(symbol="OLD", report_date="2026-01-05")],
+            "NEXT": [reports(symbol="NEXT", reported=False, eps_actual=None, surprise_pct=None)],
+        }
+        assert results_rows(earnings, "2026-11-27") == []
+        assert upcoming_rows(earnings, "2026-11-27") == []
+
+    def test_no_session_means_no_window_filter(self):
+        # Without a session date the board shows what the store has rather than
+        # silently dropping everything.
+        rows = results_rows({"A": [reports(symbol="A", report_date="2020-01-05")]}, None)
+        assert len(rows) == 1
+
+    def test_upcoming_lists_the_next_date_with_consensus(self):
+        earnings = {
+            "LATER": [reports(symbol="LATER", report_date="2026-12-20", reported=False,
+                              eps_actual=None, surprise_pct=None, eps_estimate=46.0)],
+            "SOONER": [reports(symbol="SOONER", report_date="2026-12-05", reported=False,
+                               eps_actual=None, surprise_pct=None, eps_estimate=None)],
+            "DONE": [reports(symbol="DONE")],
+        }
+        rows = upcoming_rows(earnings, "2026-11-27")
+        assert [label for label, _ in rows] == ["SOONER 2026-12-05", "LATER 2026-12-20"]
+        assert rows[1][1] == "consensus ₹46.00"
+        assert rows[0][1] == "date set"
+
+    def test_board_carries_results_and_digest_renders_them(self):
+        board = build_board(
+            QUOTES, NEWS, watch=["UP"], earnings={"UP": [reports(symbol="UP")]}
+        )
+        assert [row[0] for row in board["results"]] == ["UP"]
+        text = digest_text(board)
+        assert "Results in the last 4 days (1)" in text
+        assert "UP           EPS ₹44.00 vs ₹40.00 est (+10.0%)" in text
+        html = digest_html(board)
+        assert "Results in the last 4 days" in html
+
+    def test_board_without_earnings_omits_the_section(self):
+        board = build_board(QUOTES, NEWS)
+        assert board["results"] == []
+        assert board["upcoming"] == []
+        assert "Results in the last" not in digest_text(board)
+        assert "Results in the last" not in digest_html(board)
+
+
+def test_day_gap_counts_whole_days_and_rejects_junk():
+    assert day_gap("2026-11-27", "2026-11-26") == 1
+    assert day_gap("2026-11-27", "2026-12-05") == -8
+    assert day_gap(None, "2026-11-26") is None
+    assert day_gap("2026-11-27", "") is None

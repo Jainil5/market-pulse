@@ -240,3 +240,115 @@ class TestFilterChannels:
                  rule("price_below", 1, channels=["email"])]
         kept = filter_channels(rules, {"email"})
         assert [r.kind for r in kept] == ["price_below"]
+
+def earnings(symbol: str = "RELIANCE", report_date: str = "2026-11-26", estimate=40.0,
+             actual=44.0, surprise=10.0) -> dict[str, list[dict]]:
+    """One reported quarter, in the shape read.load_earnings() returns."""
+    return {
+        symbol: [
+            {
+                "symbol": symbol,
+                "report_date": report_date,
+                "eps_estimate": estimate,
+                "eps_actual": actual,
+                "surprise_pct": surprise,
+                "reported": actual is not None,
+            }
+        ]
+    }
+
+
+class TestResultsRules:
+    def test_beat_fires_with_the_comparison(self):
+        fired = evaluate_rule(
+            rule("results_beat", 5), NO_QUOTES, NO_NEWS,
+            earnings=earnings(), session="2026-11-27",
+        )
+        assert fired.state == TRIGGERED
+        assert fired.state == "triggered"
+        assert "₹44.00 vs ₹40.00 estimated (+10.0%)" in fired.detail
+        assert fired.report_date == "2026-11-26"
+
+    def test_beat_below_threshold_is_watching(self):
+        result = evaluate_rule(
+            rule("results_beat", 15), NO_QUOTES, NO_NEWS,
+            earnings=earnings(), session="2026-11-27",
+        )
+        assert result.state == WATCHING
+        assert "needs ±15% beat" in result.detail
+
+    def test_miss_fires_on_a_negative_surprise(self):
+        result = evaluate_rule(
+            rule("results_miss", 5), NO_QUOTES, NO_NEWS,
+            earnings=earnings(estimate=7.9, actual=7.09, surprise=-10.25),
+            session="2026-11-27",
+        )
+        assert result.state == TRIGGERED
+        assert "(-10.2%)" in result.detail
+
+    def test_beat_does_not_fire_on_a_miss(self):
+        result = evaluate_rule(
+            rule("results_beat", 5), NO_QUOTES, NO_NEWS,
+            earnings=earnings(estimate=7.9, actual=7.09, surprise=-10.25),
+            session="2026-11-27",
+        )
+        assert result.state == WATCHING
+
+    def test_price_reaction_is_included_when_the_session_is_the_report_day(self):
+        result = evaluate_rule(
+            rule("results_beat", 5), {"RELIANCE": quote(last=1500, prev=1400)}, NO_NEWS,
+            earnings=earnings(report_date="2026-11-27"), session="2026-11-27",
+        )
+        assert result.state == TRIGGERED
+        assert "stock +7.14% that session" in result.detail
+
+    def test_old_results_stay_out_of_the_inbox(self):
+        result = evaluate_rule(
+            rule("results_beat", 5), NO_QUOTES, NO_NEWS,
+            earnings=earnings(report_date="2026-01-05"), session="2026-11-27",
+        )
+        assert result.state == WATCHING
+        assert "outside the 4-day results window" in result.detail
+
+    def test_upcoming_estimate_without_an_actual_is_stale(self):
+        result = evaluate_rule(
+            rule("results_beat", 5), NO_QUOTES, NO_NEWS,
+            earnings=earnings(actual=None, surprise=None), session="2026-11-27",
+        )
+        assert result.state == STALE
+        assert "no reported-vs-estimate row" in result.detail
+
+    def test_missing_earnings_store_explains_the_job(self):
+        result = evaluate_rule(rule("results_miss", 5), NO_QUOTES, NO_NEWS, session="2026-11-27")
+        assert result.state == STALE
+        assert "fundamentals job" in result.detail
+
+    def test_key_is_per_report_date_and_quarter(self):
+        fired = evaluate_rule(
+            rule("results_beat", 5, id="r1"), NO_QUOTES, NO_NEWS,
+            earnings=earnings(report_date="2026-11-26"), session="2026-11-27",
+        )
+        assert fired.idempotency_key("2026-11-27") == "r1:results_beat:2026-11-26"
+        # A later run on the next session must not re-send the same quarter.
+        assert fired.idempotency_key("2026-11-28") == "r1:results_beat:2026-11-26"
+
+    def test_evaluate_rules_passes_earnings_through(self):
+        out = evaluate_rules(
+            [rule("results_beat", 5)], NO_QUOTES, NO_NEWS,
+            earnings=earnings(), session="2026-11-27",
+        )
+        assert [item.rule.kind for item in out["fired"]] == ["results_beat"]
+        again = evaluate_rules(
+            [rule("results_beat", 5)], NO_QUOTES, NO_NEWS,
+            earnings=earnings(), session="2026-11-27",
+            seen={"r-results_beat:results_beat:2026-11-26"},
+        )
+        assert not again["fired"]
+        assert len(again["suppressed"]) == 1
+
+    def test_surprise_rule_needs_a_number(self):
+        junk = {"id": "a", "symbol": "X", "kind": "results_beat", "value": "big"}
+        assert parse_rule(junk) is None
+
+    def test_describe_uses_percent(self):
+        assert rule("results_miss", 5).describe().endswith("results miss 5%")

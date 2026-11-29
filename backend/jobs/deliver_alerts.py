@@ -31,6 +31,7 @@ from pathlib import Path
 from config import (
     ALERT_RULES_FILE,
     ALERT_TO_EMAIL,
+    EARNINGS_FILE,
     NEWS_FILE,
     PRICE_DIR,
     STOCKS_FILE,
@@ -47,7 +48,7 @@ from services.alerts.rules import (
     load_rules_supabase,
 )
 from services.alerts.templates import alert_html, alert_subject, alert_text
-from services.market_data.read import load_news, load_quotes
+from services.market_data.read import load_earnings, load_news, load_quotes
 
 logger = logging.getLogger("jobs.deliver_alerts")
 
@@ -182,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
 
     quotes = load_quotes(STOCKS_FILE, PRICE_DIR)
     news = load_news(NEWS_FILE)
+    # Results-day rules (results_beat/results_miss) read data/earnings.csv; an
+    # empty store just means those rules report "run the fundamentals job".
+    earnings = load_earnings(EARNINGS_FILE)
     if not quotes:
         logger.error("data/prices is empty — run jobs.update_market_data first")
         return 1 if args.fail_on_error else 0
@@ -189,11 +193,14 @@ def main(argv: list[str] | None = None) -> int:
 
     state = delivery.load_state()
     seen = set(state)
-    result = evaluate_rules(rules, quotes, news, seen=seen, session=session)
+    result = evaluate_rules(
+        rules, quotes, news, seen=seen, session=session, earnings=earnings
+    )
     fired, suppressed, counts = result["fired"], result["suppressed"], result["counts"]
     logger.info(
-        "Store: %s symbols priced, %s news rows, session %s | %s fired, %s already sent",
-        len(quotes), len(news), session, len(fired), len(suppressed),
+        "Store: %s symbols priced, %s news rows, %s symbols with earnings, session %s "
+        "| %s fired, %s already sent",
+        len(quotes), len(news), len(earnings), session, len(fired), len(suppressed),
     )
 
     if not fired:

@@ -51,11 +51,52 @@ export interface NewsArticle {
   stock_ids: number[];
   mapping_method: MappingMethod;
   relevance: number;
-  // Filled by the Phase 4 AI pass; absent until then.
-  event_type?: string | null;
-  sentiment?: string | null;
-  importance?: number | null;
+  // Joined from data/news/analyses.csv by canonical_hash (jobs.classify_news).
+  analysis?: NewsAnalysis | null;
 }
+
+/** One row of data/news/analyses.csv — a machine reading of a headline. */
+export interface NewsAnalysis {
+  canonicalHash: string;
+  eventType: string;
+  sentiment: "positive" | "negative" | "neutral";
+  /** 1 (noise) to 5 (fraud/regulatory action). */
+  importance: number;
+  confidence: number;
+  /** "rules" (keyless keywords) or "llm" (model-assisted). */
+  method: string;
+  model: string | null;
+  /** Which phrase matched, so the reading can be argued with. */
+  rationale: string;
+  classifiedAt: string | null;
+}
+
+export const EVENT_LABELS: Record<string, string> = {
+  results: "Results",
+  guidance: "Guidance",
+  order_win: "Order win",
+  capex: "Capex",
+  buyback: "Buyback",
+  dividend: "Dividend",
+  mna: "M&A",
+  ipo: "IPO/listing",
+  capital_raise: "Fund raise",
+  management: "Management",
+  regulatory: "Regulatory/legal",
+  macro: "Macro",
+  debt: "Debt",
+  analyst: "Analyst note",
+  launch: "Product/partner",
+  labour: "Labour",
+  promoter: "Promoter action",
+  other: "General",
+};
+
+export const SENTIMENT_LABELS: Record<string, string> = {
+  positive: "Positive",
+  negative: "Negative",
+  neutral: "Neutral",
+};
 
 export type MappingMethod =
   | "exact_symbol"
@@ -78,7 +119,11 @@ export type AlertKind =
   | "change_down"
   | "volume_spike"
   | "news_keyword"
-  | "news_source";
+  | "news_source"
+  // Results-day kinds: value is the minimum EPS surprise in percent, and they
+  // need data/earnings.csv (jobs.update_fundamentals) in the store.
+  | "results_beat"
+  | "results_miss";
 
 export type AlertChannel = "app" | "email" | "telegram" | "webhook";
 
@@ -140,6 +185,57 @@ export interface ResearchMessage {
   error?: string;
 }
 
+/** One row of data/fundamentals.csv (backend/services/market_data/fetch_fundamentals.py).
+ * Missing values stay null — a blank cell is shown as "—", never as zero. */
+export interface Fundamentals {
+  symbol: string;
+  stockId: number;
+  company: string;
+  fetchedAt: string | null;
+  source: string | null;
+  marketCap: number | null;
+  currentPrice: number | null;
+  trailingPe: number | null;
+  forwardPe: number | null;
+  priceToBook: number | null;
+  bookValue: number | null;
+  trailingEps: number | null;
+  forwardEps: number | null;
+  returnOnEquity: number | null;
+  debtToEquity: number | null;
+  grossMargin: number | null;
+  operatingMargin: number | null;
+  profitMargin: number | null;
+  revenueGrowth: number | null;
+  earningsGrowth: number | null;
+  totalRevenue: number | null;
+  freeCashflow: number | null;
+  totalCash: number | null;
+  totalDebt: number | null;
+  dividendYield: number | null;
+  beta: number | null;
+  high52w: number | null;
+  low52w: number | null;
+  heldInsiders: number | null;
+  lastReportDate: string | null;
+  lastEpsEstimate: number | null;
+  lastEpsActual: number | null;
+  lastSurprisePct: number | null;
+  nextReportDate: string | null;
+  nextEpsEstimate: number | null;
+}
+
+/** One row of data/earnings.csv — estimate vs actual for a single quarter. */
+export interface EarningsRow {
+  symbol: string;
+  reportDate: string;
+  epsEstimate: number | null;
+  epsActual: number | null;
+  surprisePct: number | null;
+  /** False while the date is still ahead (consensus only). */
+  reported: boolean;
+}
+
 /** Mirror of data/status.json, written by backend/services/market_data/status.py. */
 export interface StatusReport {
   version: number;
@@ -166,6 +262,26 @@ export interface StatusReport {
     newest_published: string | null;
     newest_ingested: string | null;
     sources: { source: string; rows: number }[];
+  };
+  fundamentals?: {
+    rows: number;
+    symbols: number;
+    coverage_pct: number;
+    fields: Record<string, number>;
+    newest_fetch: string | null;
+    stale: number;
+    earnings_rows: number;
+    earnings_symbols: number;
+    last_report: string | null;
+    next_report: string | null;
+  };
+  analyses?: {
+    rows: number;
+    methods: Record<string, number>;
+    events: { event: string; rows: number }[];
+    sentiment: Record<string, number>;
+    important: number;
+    newest: string | null;
   };
   jobs: Record<string, { ok?: boolean; seconds?: number; ran_at?: string; summary?: unknown }>;
   run_log: {
@@ -197,6 +313,13 @@ export interface Freshness {
   newestPublished: string | null;
   newestIngested: string | null;
   newsSources: { source: string; rows: number }[];
+  fundamentals: number;
+  fundamentalsPct: number;
+  fundamentalsAge: string | null;
+  earningsRows: number;
+  nextReport: string | null;
+  analysed: number;
+  events: { event: string; rows: number }[];
   jobs: StatusReport["jobs"];
   runLog: StatusReport["run_log"];
 }

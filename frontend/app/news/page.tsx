@@ -8,7 +8,7 @@ import { getDataStatus, getNews, getQuotes } from "@/lib/csv-store";
 import { formatDayLabel } from "@/lib/format";
 import { latestSession, newsDigest } from "@/lib/market";
 import type { MappingMethod } from "@/lib/types";
-import { MAPPING_LABELS } from "@/lib/types";
+import { EVENT_LABELS, MAPPING_LABELS } from "@/lib/types";
 
 // Blocking route: the CSV store is read per request (see Next cacheComponents docs).
 export const instant = false;
@@ -16,7 +16,7 @@ export const instant = false;
 export default async function NewsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; symbol?: string; source?: string }>;
+  searchParams: Promise<{ q?: string; symbol?: string; source?: string; event?: string }>;
 }) {
   const status = await getDataStatus();
   if (!status.ok) return <SetupNotice reason={status.reason ?? "Data unavailable."} />;
@@ -34,6 +34,16 @@ export default async function NewsPage({
     ? Math.round(news.reduce((sum, article) => sum + article.relevance, 0) / news.length)
     : 0;
   const topSymbols = [...digest.bySymbol.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const analysed = news.filter((article) => article.analysis).length;
+  const important = news.filter((article) => (article.analysis?.importance ?? 0) >= 4).length;
+  const eventMix = [...news.reduce<Map<string, number>>((counts, article) => {
+    const event = article.analysis?.eventType;
+    if (event) counts.set(event, (counts.get(event) ?? 0) + 1);
+    return counts;
+  }, new Map()).entries()].sort((a, b) => b[1] - a[1]);
+  const bigStories = news
+    .filter((article) => (article.analysis?.importance ?? 0) >= 4)
+    .slice(0, 6);
 
   return (
     <div className="space-y-3">
@@ -52,7 +62,7 @@ export default async function NewsPage({
         <OpenInTradingView symbol="NIFTY" label="TradingView news" />
       </div>
 
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2 lg:grid-cols-6">
         <StatTile label="Items in store" value={digest.total} hint="30-day retention" />
         <StatTile
           label="Mapped to a symbol"
@@ -67,6 +77,11 @@ export default async function NewsPage({
         />
         <StatTile label="Mean relevance" value={avgRelevance} hint="scoring at ingest" />
         <StatTile
+          label="Read by the classifier"
+          value={eventMix.length}
+          hint={analysed > 0 ? `${analysed} analysed, ${important} rated P4+` : "run jobs.classify_news"}
+        />
+        <StatTile
           label="Newest item"
           value={digest.latest ? formatDayLabel(digest.latest) : "—"}
           hint={digest.sources.length ? `${digest.sources.length} sources` : "no sources"}
@@ -79,6 +94,7 @@ export default async function NewsPage({
           initialQuery={params.q ?? ""}
           initialSource={params.source ?? ""}
           initialSymbol={(params.symbol ?? "").toUpperCase()}
+          initialEvent={params.event ?? ""}
         />
 
         <div className="space-y-3">
@@ -142,6 +158,63 @@ export default async function NewsPage({
                   </Link>
                 ))}
               </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Event mix"
+            subtitle="What jobs.classify_news read out of these headlines"
+          >
+            {eventMix.length === 0 ? (
+              <p className="text-xs text-[var(--muted-foreground)]">
+                Nothing classified yet — run <code>python -m jobs.classify_news</code>. The keyword
+                layer needs no API key.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {eventMix.map(([event, count]) => (
+                  <Link
+                    key={event}
+                    href={`/news?event=${encodeURIComponent(event)}`}
+                    className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[11px] hover:border-[var(--brand)]"
+                  >
+                    {EVENT_LABELS[event] ?? event}
+                    <span className="ml-1 tabular-nums text-[var(--muted-foreground)]">{count}</span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Rated P4+ / P5"
+            subtitle="The stories the classifier considered market-moving"
+          >
+            {bigStories.length === 0 ? (
+              <p className="text-xs text-[var(--muted-foreground)]">
+                No high-importance items in this window.
+              </p>
+            ) : (
+              <ul className="space-y-1.5 text-xs">
+                {bigStories.map((article) => (
+                  <li key={article.canonical_hash} className="flex items-start gap-2">
+                    <Pill
+                      tone={article.analysis?.sentiment === "negative" ? "down" : "up"}
+                      title={`${article.analysis?.method} · ${article.analysis?.rationale}`}
+                    >
+                      {EVENT_LABELS[article.analysis?.eventType ?? "other"] ?? "event"}
+                    </Pill>
+                    <a
+                      href={article.source_url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="min-w-0 flex-1 leading-snug hover:text-[var(--brand)]"
+                    >
+                      {article.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
             )}
           </Panel>
 

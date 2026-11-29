@@ -35,7 +35,7 @@ app/
   stocks/              directory board + [symbol] detail page
   watchlist/           browser-local watchlists
   portfolio/           holdings book, P&L, allocation
-  news/                news dashboard with filters
+  news/                news dashboard with text/symbol/source/relevance/event filters
   alerts/              alert creation + evaluated status board + cloud sync panel
   research/            AI research chat
   api/research/        grounding + LLM call + local digest fallback
@@ -46,16 +46,22 @@ components/
   shell/               nav rail, top bar, index strip, symbol search
   trading-view.tsx     embed-widget wrappers (chart, gauge, symbol info, tape,
                        events, mini strip) + inline fallbacks
+  fundamentals.tsx     valuation panel, estimate-vs-actual earnings history,
+                       event chips (data/fundamentals.csv + earnings.csv)
   *-board.tsx          feature boards (stock, news, watchlist, portfolio,
                        alert-center, research-chat), cloud-sync, freshness-bar
   ui/, ui-kit.tsx      shadcn primitives + Panel/StatTile/Sparkline/SymbolChip/Pill
                        building blocks (setup-notice.tsx has SetupNotice/EmptyState)
 lib/
-  csv-store.ts         mtime-cached CSV reader (the only data access layer)
+  csv-store.ts         mtime-cached CSV reader (the only data access layer) —
+                       quotes, candles, news+analyses, fundamentals, earnings,
+                       status/freshness
   market.ts            pure aggregations: sector stats, breadth, spikes, digest
-  alerts.ts            rule model + evaluateAlerts() against the snapshot
+  alerts.ts            rule model + evaluateAlerts() against the snapshot,
+                       including results_beat/results_miss vs estimates
                        (mirrored in backend/services/alerts for delivery)
-  freshness.ts         price/news/coverage levels for the status chip
+  freshness.ts         price/news/coverage/fundamentals/event-read levels for the
+                       status chip and /status verdict
   supabase.ts          optional client — returns null when env is unset
   portfolio.ts         position valuation helpers
   tradingview.ts       NSE: symbol prefixes, deep links, widget script URLs
@@ -78,6 +84,11 @@ lib/
 - **Charts are TradingView's.** Prefer `components/trading-view.tsx` widgets
   with `NSE:` symbols; keep the local SVG/Recharts fallbacks so the page is
   still useful offline or when s3.tradingview.com is blocked.
+- **Depth is optional, and says so.** `fundamentals.csv`, `earnings.csv` and
+  `news/analyses.csv` may legitimately be absent. Panels render an empty state
+  that names the job to run (`jobs.update_fundamentals`, `jobs.classify_news`)
+  and a missing number renders as `—`, never `0`; `/status` reports depth as its
+  own verdict so a missing snapshot does not mark the price store stale.
 - **User data stays in the browser** until the Supabase phase: watchlists,
   holdings, alert rules and the research thread use the `mi.*.v1` keys in
   `lib/storage.ts`. Alert rules are the exception that proves the rule — they

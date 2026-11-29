@@ -20,7 +20,15 @@ import { ALERT_KINDS, describeKind, describeValue, evaluateAlerts, sortStatuses 
 import { formatDayShort, formatPct, formatVolume } from "@/lib/format";
 import { topByChange, volumeSpikes } from "@/lib/market";
 import { STORAGE_KEYS, downloadJson, localId, useLocalState } from "@/lib/storage";
-import type { AlertChannel, AlertKind, AlertRule, AlertState, NewsArticle, Quote } from "@/lib/types";
+import type {
+  AlertChannel,
+  AlertKind,
+  AlertRule,
+  AlertState,
+  EarningsRow,
+  NewsArticle,
+  Quote,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const STATE_META: Record<AlertState, { label: string; tone: "up" | "muted" | "warn"; icon: typeof Zap }> = {
@@ -50,12 +58,15 @@ function safeKind(value: string): AlertKind {
 export function AlertCenter({
   quotes,
   news,
+  earnings = [],
   initialSymbol = "",
   initialKind = "",
   initialValue = "",
 }: {
   quotes: Quote[];
   news: NewsArticle[];
+  /** Recent quarters per symbol, for the results_beat/results_miss kinds. */
+  earnings?: EarningsRow[];
   initialSymbol?: string;
   initialKind?: string;
   initialValue?: string;
@@ -81,8 +92,11 @@ export function AlertCenter({
 
   const kindMeta = ALERT_KINDS.find((k) => k.kind === form.kind)!;
   const statuses = useMemo(
-    () => sortStatuses(evaluateAlerts(rules, new Map(quotes.map((q) => [q.symbol, q])), news)),
-    [rules, quotes, news],
+    () =>
+      sortStatuses(
+        evaluateAlerts(rules, new Map(quotes.map((q) => [q.symbol, q])), news, earnings),
+      ),
+    [rules, quotes, news, earnings],
   );
   const counts = useMemo(() => {
     const base: Record<AlertState, number> = { triggered: 0, watching: 0, stale: 0 };

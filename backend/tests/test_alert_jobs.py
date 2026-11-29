@@ -53,16 +53,32 @@ def write_store(root):
     return root / "stocks.csv", prices, root / "news" / "articles.csv"
 
 
+def write_earnings(root):
+    """RELIANCE beat by 11.1% on the session date; TATASTEEL missed by 12.5%."""
+    path = root / "earnings.csv"
+    pd.DataFrame([
+        {"symbol": "RELIANCE", "stock_id": 1, "report_date": "2026-11-27",
+         "eps_estimate": 45.0, "eps_actual": 50.0, "surprise_pct": 11.1, "source": "yfinance"},
+        {"symbol": "RELIANCE", "stock_id": 1, "report_date": "2026-08-01",
+         "eps_estimate": 44.0, "eps_actual": 46.0, "surprise_pct": 4.5, "source": "yfinance"},
+        {"symbol": "TATASTEEL", "stock_id": 2, "report_date": "2026-11-27",
+         "eps_estimate": 8.0, "eps_actual": 7.0, "surprise_pct": -12.5, "source": "yfinance"},
+    ]).to_csv(path, index=False)
+    return path
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """Jobs pointed at a temp store, outbox and delivered-state file."""
     stocks_file, price_dir, news_file = write_store(tmp_path)
+    earnings_file = write_earnings(tmp_path)
     outbox = tmp_path / "outbox"
     state = tmp_path / "delivered.json"
     for module in (deliver_alerts, send_digest):
         monkeypatch.setattr(module, "STOCKS_FILE", stocks_file)
         monkeypatch.setattr(module, "PRICE_DIR", price_dir)
         monkeypatch.setattr(module, "NEWS_FILE", news_file)
+        monkeypatch.setattr(module, "EARNINGS_FILE", earnings_file)
         monkeypatch.setattr(module, "ALERT_TO_EMAIL", "owner@example.com")
     monkeypatch.setattr(delivery, "OUTBOX_DIR", outbox)
     monkeypatch.setattr(delivery, "STATE_FILE", state)
@@ -355,3 +371,58 @@ class TestRecipients:
                 raise RuntimeError("no schema")
 
         assert watchlist_symbols(Boom()) == {}
+
+
+class TestResultsDayDelivery:
+    """The results kinds need data/earnings.csv, so they are exercised end-to-end."""
+
+    def test_beat_and_miss_fire_once_each_with_the_comparison(self, env, capsys):
+        rules = env["tmp"] / "results.json"
+        rules.write_text(json.dumps({"rules": [
+            {"id": "q1", "symbol": "RELIANCE", "kind": "results_beat", "value": 5,
+             "channels": ["app", "email"]},
+            {"id": "q2", "symbol": "TATASTEEL", "kind": "results_miss", "value": 5,
+             "channels": ["app", "email"]},
+            {"id": "q3", "symbol": "RELIANCE", "kind": "results_miss", "value": 5,
+             "channels": ["app", "email"]},
+        ]}), encoding="utf-8")
+        assert deliver_alerts.main(["--rules-file", str(rules)]) == 0
+        messages = outbox_messages(env["outbox"])
+        assert len(messages) == 1
+        body = messages[0]
+        assert "EPS ₹50.00 vs ₹45.00 estimated (+11.1%)" in body
+        assert "EPS ₹7.00 vs ₹8.00 estimated (-12.5%)" in body
+        # RELIANCE beat, so its "results miss" rule stays in the watching set.
+        assert "RELIANCE: results miss" not in body
+        out = capsys.readouterr().out
+        assert "Delivered 2 alert(s)" in out
+
+    def test_the_same_quarter_is_never_sent_twice(self, env, capsys):
+        rules = env["tmp"] / "results.json"
+        rules.write_text(json.dumps({"rules": [
+            {"id": "q1", "symbol": "RELIANCE", "kind": "results_beat", "value": 5,
+             "channels": ["email"]},
+        ]}), encoding="utf-8")
+        deliver_alerts.main(["--rules-file", str(rules)])
+        capsys.readouterr()
+        # Next session, same reported quarter: keyed on the report date, so quiet.
+        assert deliver_alerts.main(["--rules-file", str(rules), "--session", "2026-11-30"]) == 0
+        out = capsys.readouterr().out
+        assert "Nothing new to send" in out
+        assert len(outbox_messages(env["outbox"])) == 1
+
+    def test_stale_quarter_is_not_pinged(self, env, capsys):
+        pd.DataFrame([
+            {"symbol": "RELIANCE", "stock_id": 1, "report_date": "2026-01-05",
+             "eps_estimate": 45.0, "eps_actual": 50.0, "surprise_pct": 11.1,
+             "source": "yfinance"},
+        ]).to_csv(env["tmp"] / "earnings.csv", index=False)
+        rules = env["tmp"] / "old.json"
+        rules.write_text(json.dumps({"rules": [
+            {"id": "q1", "symbol": "RELIANCE", "kind": "results_beat", "value": 5,
+             "channels": ["email"]},
+        ]}), encoding="utf-8")
+        assert deliver_alerts.main(["--rules-file", str(rules)]) == 0
+        out = capsys.readouterr().out
+        assert "Nothing new to send" in out
+        assert not outbox_messages(env["outbox"])

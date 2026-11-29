@@ -1,9 +1,17 @@
 import { connection } from "next/server";
 
-import { getNews, getQuotes, getStocks } from "@/lib/csv-store";
-import { formatDayLabel, formatINR, formatPct, formatVolume } from "@/lib/format";
+import { dayGap, RESULTS_WINDOW_DAYS } from "@/lib/alerts";
+import {
+  getEarningsForSymbol,
+  getEarningsSnapshot,
+  getFundamentalsForSymbol,
+  getNews,
+  getQuotes,
+  getStocks,
+} from "@/lib/csv-store";
+import { formatCompactINR, formatDate, formatDayLabel, formatINR, formatPct, formatVolume } from "@/lib/format";
 import { breadth, sectorStats, topByChange, volumeSpikes } from "@/lib/market";
-import type { NewsArticle, Quote, Stock } from "@/lib/types";
+import { EVENT_LABELS, type EarningsRow, type Fundamentals, type NewsArticle, type Quote, type Stock } from "@/lib/types";
 
 /**
  * Research endpoint.
@@ -15,11 +23,14 @@ import type { NewsArticle, Quote, Stock } from "@/lib/types";
  */
 
 const SYSTEM_PROMPT = `You are the research layer of Market Intelligence, an Indian equity
-intelligence app that pairs NSE data, exchange disclosures and news with TradingView charts.
-Answer only from the LOCAL DATA block you are given. Quote figures exactly as provided and name
-the source (publisher / source id) when you use a news item. If the data does not answer the
-question, say so plainly and suggest which job would fill the gap. Never recommend buying,
-selling or price targets; this is information, not investment advice. Be concise (under 200
+intelligence app that pairs NSE prices, exchange disclosures, news and Yahoo fundamentals with
+TradingView charts. Answer only from the LOCAL DATA block you are given — it carries last-close
+board numbers, a dated valuation snapshot (market cap, P/E, P/B, ROE, margins, cash vs debt),
+estimate-vs-actual EPS for recent and upcoming quarters, and keyword-classified news events with an
+importance rating. Quote figures exactly as provided, name the field or source you used (for
+fundamentals say "Yahoo snapshot, dated …"), and treat a P4/P5 event as material. If the data does
+not answer the question, say so plainly and suggest which job would fill the gap. Never recommend
+buying, selling or price targets; this is information, not investment advice. Be concise (under 200
 words) and use short lines.`;
 
 const HISTORY_LIMIT = 8;
@@ -69,23 +80,89 @@ function findMatches(text: string, stocks: Stock[]): Stock[] {
   return [...found.values()].slice(0, 6);
 }
 
-function describeQuote(quote: Quote): string {
+/** Yahoo sends margins, ROE and yields as fractions; the block below reads in percent. */
+function ratio(value: number | null, digits = 1): string {
+  return value === null || Number.isNaN(value) ? "n/a" : `${(value * 100).toFixed(digits)}%`;
+}
+
+function plain(value: number | null, digits = 1): string {
+  return value === null || Number.isNaN(value) ? "n/a" : value.toFixed(digits);
+}
+
+/** dividendYield and debtToEquity already arrive in percent from Yahoo. */
+function rawPct(value: number | null): string {
+  return value === null || Number.isNaN(value) ? "n/a" : `${value.toFixed(2)}%`;
+}
+
+function eps(value: number | null): string {
+  return value === null || Number.isNaN(value) ? "n/a" : `₹${value.toFixed(2)}`;
+}
+
+function describeQuote(quote: Quote, fundamentals: Fundamentals | null): string {
   const spike =
     quote.avgVolume20 && quote.avgVolume20 > 0
       ? ` · ${(quote.volume / quote.avgVolume20).toFixed(2)}× its 20-session average`
       : "";
-  return [
+  const lines = [
     `${quote.symbol} — ${quote.company}${quote.sector ? ` (${quote.sector})` : ""}`,
     `  last close ${formatINR(quote.last)} on ${quote.lastDate} · 1D ${formatPct(quote.dayChangePct)} · 1W ${formatPct(quote.weekChangePct)}`,
     `  volume ${formatVolume(quote.volume)} sh${spike}`,
     `  52w range ${formatINR(quote.low52w)} – ${formatINR(quote.high52w)}`,
-  ].join("\n");
+  ];
+  if (fundamentals) {
+    lines.push(
+      `  valuation (${fundamentals.source ?? "yfinance"} snapshot ${formatDate(fundamentals.fetchedAt)}): mcap ${formatCompactINR(fundamentals.marketCap)} · P/E ${plain(fundamentals.trailingPe)} · fwd P/E ${plain(fundamentals.forwardPe)} · P/B ${plain(fundamentals.priceToBook, 2)} · ROE ${ratio(fundamentals.returnOnEquity)} · div yield ${rawPct(fundamentals.dividendYield)} · D/E ${rawPct(fundamentals.debtToEquity)}`,
+    );
+    lines.push(
+      `  P&L: revenue TTM ${formatCompactINR(fundamentals.totalRevenue)} (growth ${ratio(fundamentals.revenueGrowth)}) · FCF ${formatCompactINR(fundamentals.freeCashflow)} · cash ${formatCompactINR(fundamentals.totalCash)} vs debt ${formatCompactINR(fundamentals.totalDebt)} · net margin ${ratio(fundamentals.profitMargin)} · EPS ${eps(fundamentals.trailingEps)}`,
+    );
+  } else {
+    lines.push("  valuation: no row in data/fundamentals.csv — run jobs.update_fundamentals");
+  }
+  return lines.join("\n");
+}
+
+/** Estimate vs actual, straight from data/earnings.csv (newest row first). */
+function describeResults(rows: EarningsRow[], session: string | null): string {
+  const reported = rows.find((row) => row.reported);
+  const next = upcoming(rows, session);
+  if (!reported && !next) {
+    return "  results: no rows in data/earnings.csv — run jobs.update_fundamentals";
+  }
+  const parts: string[] = [];
+  if (reported) {
+    const surprise =
+      reported.surprisePct !== null ? ` (${formatPct(reported.surprisePct)} vs estimate)` : "";
+    parts.push(
+      `last reported ${reported.reportDate}: EPS ${eps(reported.epsActual)} vs ${eps(reported.epsEstimate)} estimated${surprise}`,
+    );
+  }
+  if (next) {
+    parts.push(
+      `next report ${next.reportDate}${next.epsEstimate !== null ? ` · consensus EPS ${eps(next.epsEstimate)}` : ""}`,
+    );
+  }
+  return `  results: ${parts.join(" · ")}`;
+}
+
+/**
+ * The next quarter still ahead of the newest close in the store. Yahoo leaves
+ * old quarters with no printed actual, so `!reported` alone would surface a
+ * 2023 date as if it were upcoming.
+ */
+function upcoming(rows: EarningsRow[], session: string | null): EarningsRow | undefined {
+  return rows
+    .filter((row) => !row.reported && (session === null || row.reportDate > session))
+    .sort((a, b) => a.reportDate.localeCompare(b.reportDate))[0];
 }
 
 function describeNews(article: NewsArticle): string {
   const when = formatDayLabel(article.published_at ?? article.fetched_at);
   const symbols = article.symbols.slice(0, 4).join(",") || "unmapped";
-  return `  • ${when} [${article.source_id}/${article.mapping_method}] (${symbols}) ${article.title}`;
+  const event = article.analysis
+    ? ` ${EVENT_LABELS[article.analysis.eventType] ?? article.analysis.eventType}${article.analysis.importance >= 4 ? ` P${article.analysis.importance}` : ""}`
+    : "";
+  return `  • ${when} [${article.source_id}/${article.mapping_method}] (${symbols})${event} ${article.title}`;
 }
 
 interface Grounding {
@@ -95,13 +172,14 @@ interface Grounding {
   unpriced: Stock[];
 }
 
-function buildGrounding(
+async function buildGrounding(
   question: string,
   quotes: Map<string, Quote>,
   news: NewsArticle[],
   stocks: Stock[],
-): Grounding {
+): Promise<Grounding> {
   const quoteList = [...quotes.values()];
+  const session = quoteList.map((q) => q.lastDate).filter(Boolean).sort().at(-1) ?? null;
   const mentioned: Quote[] = [];
   const unpriced: Stock[] = [];
   for (const stock of findMatches(question, stocks)) {
@@ -128,7 +206,12 @@ function buildGrounding(
   if (mentioned.length > 0) {
     lines.push("SYMBOLS ASKED ABOUT (from data/prices + data/news):");
     for (const quote of mentioned) {
-      lines.push(describeQuote(quote));
+      const [fundamentals, earnings] = await Promise.all([
+        getFundamentalsForSymbol(quote.symbol),
+        getEarningsForSymbol(quote.symbol, 4),
+      ]);
+      lines.push(describeQuote(quote, fundamentals));
+      lines.push(describeResults(earnings, session));
       const related = news
         .filter((article) => article.symbols.includes(quote.symbol))
         .slice(0, 4);
@@ -146,10 +229,16 @@ function buildGrounding(
     lines.push("ASKED ABOUT, NO PRICE ROWS YET (stock master + news only):");
     for (const stock of unpriced) {
       const symbol = stock.symbol.toUpperCase();
+      const fundamentals = await getFundamentalsForSymbol(symbol);
       lines.push(
         `  ${symbol} — ${stock.company_name}${stock.sector ? ` (${stock.sector})` : ""}: ` +
           `listed in data/stocks.csv (stock_id ${stock.stock_id}), no rows in data/prices yet.`,
       );
+      if (fundamentals) {
+        lines.push(
+          `  valuation (${formatDate(fundamentals.fetchedAt)}): mcap ${formatCompactINR(fundamentals.marketCap)} · P/E ${plain(fundamentals.trailingPe)} · ROE ${ratio(fundamentals.returnOnEquity)} · revenue TTM ${formatCompactINR(fundamentals.totalRevenue)}`,
+        );
+      }
       const related = news.filter((article) => article.symbols.includes(symbol)).slice(0, 4);
       if (related.length) {
         // No bullet prefix here: when a symbol has no prices these lines are the
@@ -166,7 +255,6 @@ function buildGrounding(
   }
 
   const stats = breadth(quoteList);
-  const session = quoteList.map((q) => q.lastDate).filter(Boolean).sort().at(-1);
   lines.push(
     `MARKET SNAPSHOT (last close ${session ?? "n/a"}, ${stats.measured} symbols priced): ` +
       `${stats.advancers} advancing / ${stats.decliners} declining / ${stats.unchanged} flat, ` +
@@ -201,6 +289,72 @@ function buildGrounding(
     );
   }
 
+  // Results-day context: mirrors the "Results in the last 4 days" block the alert
+  // board and daily digest render, so a chat answer and an email cannot disagree.
+  const earnings = await getEarningsSnapshot();
+  if (earnings.length) {
+    const reported = earnings
+      .filter((row) => row.reported && row.epsEstimate !== null)
+      .filter((row) => {
+        const gap = dayGap(session, row.reportDate);
+        return gap !== null && gap >= 0 && gap <= RESULTS_WINDOW_DAYS;
+      })
+      .sort((a, b) => Math.abs(b.surprisePct ?? 0) - Math.abs(a.surprisePct ?? 0))
+      .slice(0, 6);
+    lines.push(
+      reported.length
+        ? `REPORTED IN THE LAST ${RESULTS_WINDOW_DAYS} DAYS: ${reported
+            .map(
+              (row) =>
+                `${row.symbol} ${row.reportDate} EPS ${eps(row.epsActual)} vs ${eps(row.epsEstimate)} (${formatPct(row.surprisePct)})`,
+            )
+            .join("; ")}.`
+        : `REPORTED IN THE LAST ${RESULTS_WINDOW_DAYS} DAYS: nothing with an estimate to compare yet.`,
+    );
+    const upcoming = earnings
+      .filter((row) => !row.reported && (session === null || row.reportDate > session))
+      .sort((a, b) => a.reportDate.localeCompare(b.reportDate))
+      .slice(0, 6);
+    if (upcoming.length) {
+      lines.push(
+        `NEXT REPORTS: ${upcoming
+          .map(
+            (row) =>
+              `${row.symbol} ${row.reportDate}${row.epsEstimate !== null ? ` est ${eps(row.epsEstimate)}` : ""}`,
+          )
+          .join(", ")}.`,
+      );
+    }
+  } else {
+    lines.push("RESULTS: data/earnings.csv is empty — run jobs.update_fundamentals.");
+  }
+
+  const analysed = news.filter((article) => article.analysis);
+  if (analysed.length) {
+    const mix = new Map<string, number>();
+    for (const article of analysed) {
+      const key = article.analysis!.eventType;
+      mix.set(key, (mix.get(key) ?? 0) + 1);
+    }
+    lines.push(
+      `EVENT READS (${analysed.length}/${news.length} stories classified): ` +
+        [...mix.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 6)
+          .map(([event, count]) => `${EVENT_LABELS[event] ?? event} ${count}`)
+          .join(", ") +
+        ".",
+    );
+    const important = analysed.filter((article) => article.analysis!.importance >= 4).slice(0, 5);
+    if (important.length) {
+      lines.push("HIGHEST-IMPORTANCE STORIES (rated P4+):");
+      important.forEach((article) => lines.push(describeNews(article)));
+      addCitations(important);
+    }
+  } else {
+    lines.push("EVENT READS: none — data/news/analyses.csv is empty; run jobs.classify_news.");
+  }
+
   const fresh = news.slice(0, 8);
   if (fresh.length) {
     lines.push("NEWEST INGESTED ITEMS:");
@@ -223,7 +377,8 @@ function localDigest(grounding: Grounding, newsCount: number): string {
       (line) =>
         !line.startsWith("  •") &&
         !line.startsWith("  mapped news") &&
-        !line.startsWith("SYMBOLS ASKED"),
+        !line.startsWith("SYMBOLS ASKED") &&
+        !line.startsWith("HIGHEST-IMPORTANCE"),
     )
     .join("\n");
   const lead = grounding.mentioned.length
@@ -269,7 +424,7 @@ export async function POST(request: Request) {
   const history = Array.isArray(body.history) ? body.history.filter(isChatMessage).slice(-HISTORY_LIMIT) : [];
 
   const [quotes, news, stocks] = await Promise.all([getQuotes(), getNews(400), getStocks()]);
-  const grounding = buildGrounding(question, quotes, news, stocks);
+  const grounding = await buildGrounding(question, quotes, news, stocks);
 
   const apiKey = process.env.LLM_API_KEY?.trim();
   const model = process.env.LLM_MODEL?.trim();

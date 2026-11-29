@@ -3,7 +3,7 @@ import { Sparkles } from "lucide-react";
 import { ResearchChat } from "@/components/research-chat";
 import { SetupNotice } from "@/components/setup-notice";
 import { NewsList } from "@/components/news-board";
-import { getDataStatus, getNews, getStocks } from "@/lib/csv-store";
+import { getDataStatus, getFreshness, getNews, getStocks } from "@/lib/csv-store";
 import { Panel } from "@/components/ui-kit";
 
 // Blocking route: the CSV store is read per request (see Next cacheComponents docs).
@@ -17,7 +17,12 @@ export default async function ResearchPage({
   const status = await getDataStatus();
   if (!status.ok) return <SetupNotice reason={status.reason ?? "Data unavailable."} />;
 
-  const [{ symbol }, stocks, news] = await Promise.all([searchParams, getStocks(), getNews(40)]);
+  const [{ symbol }, stocks, news, freshness] = await Promise.all([
+    searchParams,
+    getStocks(),
+    getNews(40),
+    getFreshness(),
+  ]);
 
   return (
     <div className="space-y-3">
@@ -29,8 +34,9 @@ export default async function ResearchPage({
           </h1>
           <p className="text-sm text-[var(--muted-foreground)]">
             Ask the snapshot questions you would otherwise answer by clicking through the board, the
-            news desk and the filings — {stocks.length} listings and the latest {news.length} ingested
-            items are in scope.
+            news desk and the filings — {stocks.length} listings, the latest {news.length} ingested
+            items ({freshness.analysed} with an event read), fundamentals for {freshness.fundamentals}{" "}
+            symbols and {freshness.earningsRows} estimate-vs-actual rows are in scope.
           </p>
         </div>
         <Link

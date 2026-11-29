@@ -27,6 +27,10 @@ on:
         description: "Comma-separated news sources"
         required: false
         default: "google_news,yfinance"
+      refresh_fundamentals:
+        description: "Force the full fundamentals + earnings sweep (otherwise weekly)"
+        type: boolean
+        default: false
       push_data:
         description: "Commit the resulting CSV store to the data-snapshot branch"
         type: boolean
@@ -65,6 +69,11 @@ jobs:
       SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
       SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      # Optional: with no key the classifier uses its keyword rules (method=rules)
+      # and only switches to a model when these are set.
+      NEWS_LLM_URL: ${{ secrets.NEWS_LLM_URL }}
+      NEWS_LLM_API_KEY: ${{ secrets.NEWS_LLM_API_KEY }}
+      NEWS_LLM_MODEL: ${{ secrets.NEWS_LLM_MODEL }}
     steps:
       - uses: actions/checkout@v4
 
@@ -91,13 +100,43 @@ jobs:
           python -m jobs.update_news
           --sources "${{ inputs.news_sources || 'google_news,yfinance' }}"
 
+      # Valuation snapshots and the earnings calendar only move when a company
+      # reports, so the 200-symbol sweep runs once a week (post-close Monday) or
+      # when dispatched with refresh_fundamentals. It is ~3 minutes of Yahoo calls,
+      # hence continue-on-error: a rate-limited run keeps the previous snapshot.
+      - name: Fundamentals + earnings calendar
+        continue-on-error: true
+        env:
+          FORCE_FUNDAMENTALS: ${{ inputs.refresh_fundamentals }}
+        run: |
+          hour=$(date -u +%H)
+          weekday=$(date +%u)
+          if [ "$FORCE_FUNDAMENTALS" = "true" ] || { [ "$weekday" = "1" ] && [ "$((10#$hour))" -ge 10 ]; }; then
+            python -m jobs.update_fundamentals --fail-on-error
+          else
+            echo "weekly sweep only — keeping the existing fundamentals snapshot this run"
+          fi
+
+      # Incremental: only stories the store has not been read yet, keyword rules by
+      # default, prunes rows for stories that fell out of the feed.
+      - name: Classify news events
+        continue-on-error: true
+        run: python -m jobs.classify_news
+
       - name: Rebuild the status report
         run: python -m jobs.update_status
 
       # Prices must cover the whole universe; news is allowed to be a day old
-      # (weekends, holidays and provider rate limits are normal).
+      # (weekends, holidays and provider rate limits are normal). The depth gates
+      # only apply once a fundamentals sweep exists, so a prices-and-news-only fork
+      # still passes.
       - name: Freshness gate
-        run: python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84
+        run: |
+          depth=""
+          if python -c "import sys; from config import FUNDAMENTALS_FILE; sys.exit(0 if FUNDAMENTALS_FILE.exists() and FUNDAMENTALS_FILE.stat().st_size > 0 else 1)"; then
+            depth="--min-fundamentals-coverage 50 --max-fundamentals-age-days 21"
+          fi
+          python -m jobs.update_status --check --min-coverage 95 --max-news-age-hours 84 $depth
 
       # Rules come from Supabase alert_rules (cloud sync) or data/alerts/rules.json
       # (the alert centre's export). With neither present the job logs why and

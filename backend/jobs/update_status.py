@@ -5,6 +5,8 @@ Usage (from the backend/ directory, with the venv active):
     python -m jobs.update_status                 # rewrite the report
     python -m jobs.update_status --check         # exit 1 if the store is unhealthy
     python -m jobs.update_status --check --max-news-age-hours 36 --min-coverage 100
+    python -m jobs.update_status --check --min-fundamentals-coverage 90 \
+        --max-fundamentals-age-days 14
 
 Designed for cron/GitHub Actions: run the fetch jobs (each rewrites the report
 itself), then call this with --check as the health gate.
@@ -42,6 +44,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=100.0,
         help="Required share of active symbols with price CSVs",
     )
+    parser.add_argument(
+        "--min-fundamentals-coverage",
+        type=float,
+        default=None,
+        help="Optional depth gate: required share of symbols with a fundamentals snapshot",
+    )
+    parser.add_argument(
+        "--max-fundamentals-age-days",
+        type=float,
+        default=None,
+        help="Optional depth gate: complain when the snapshot is older than this",
+    )
     return parser.parse_args(argv)
 
 
@@ -60,14 +74,18 @@ def main(argv: list[str] | None = None) -> int:
         news_file=NEWS_FILE,
     )
     prices, news, stocks = status["prices"], status["news"], status["stocks"]
+    fundamentals = status.get("fundamentals", {})
     logger.info(
-        "%s active symbols / %s priced (%.1f%%, last session %s) / %s news rows (%s mapped)",
+        "%s active symbols / %s priced (%.1f%%, last session %s) / %s news rows (%s mapped)"
+        " / %s with fundamentals (%s earnings rows)",
         stocks["active"],
         prices["symbols"],
         prices["coverage_pct"],
         prices["last_session"] or "none",
         news["rows"],
         news["mapped"],
+        fundamentals.get("symbols", 0),
+        fundamentals.get("earnings_rows", 0),
     )
     logger.info("Report written to %s", STATUS_FILE)
 
@@ -78,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         status,
         max_news_age_hours=args.max_news_age_hours,
         min_coverage_pct=args.min_coverage,
+        min_fundamentals_pct=args.min_fundamentals_coverage,
+        max_fundamentals_age_days=args.max_fundamentals_age_days,
     )
     for problem in problems:
         logger.warning("Freshness: %s", problem)

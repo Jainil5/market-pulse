@@ -5,7 +5,10 @@ import { parse } from "csv-parse/sync";
 
 import type {
   Candle,
+  EarningsRow,
   Freshness,
+  Fundamentals,
+  NewsAnalysis,
   NewsArticle,
   Quote,
   StatusReport,
@@ -219,22 +222,144 @@ function parseNews(text: string): NewsArticle[] {
       stock_ids: (r.stock_ids ?? "").split("|").map(Number).filter((n) => !Number.isNaN(n)),
       mapping_method: (r.mapping_method ?? "unresolved") as NewsArticle["mapping_method"],
       relevance: Number(r.relevance ?? 0),
-      event_type: r.event_type || null,
-      sentiment: r.sentiment || null,
-      importance: r.importance ? Number(r.importance) : null,
     }))
     .sort((a, b) => (b.published_at ?? "").localeCompare(a.published_at ?? ""));
 }
 
-/** Latest `data/news/articles.csv` rows (newest first), empty when ingestion hasn't run. */
+/** Latest `data/news/articles.csv` rows (newest first), each joined to its analysis. */
 export async function getNews(limit = 400): Promise<NewsArticle[]> {
-  const parsed = await cachedParse(path.join(DATA_DIR, "news", "articles.csv"), parseNews);
-  return (parsed ?? []).slice(0, limit);
+  const [parsed, analyses] = await Promise.all([
+    cachedParse(path.join(DATA_DIR, "news", "articles.csv"), parseNews),
+    getNewsAnalyses(),
+  ]);
+  return (parsed ?? [])
+    .slice(0, limit)
+    .map((article) => ({ ...article, analysis: analyses.get(article.canonical_hash) ?? null }));
 }
 
 export async function getNewsForSymbol(symbol: string, limit = 20): Promise<NewsArticle[]> {
   const wanted = symbol.toUpperCase();
   return (await getNews(1500)).filter((a) => a.symbols.includes(wanted)).slice(0, limit);
+}
+
+function num(value: string | undefined): number | null {
+  if (value === undefined || value === "") return null;
+  const parsed = Number(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function parseFundamentals(text: string): Fundamentals[] {
+  const rows = parse(text, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+  return rows.map((r) => ({
+    symbol: (r.symbol ?? "").toUpperCase(),
+    stockId: Number(r.stock_id ?? 0),
+    company: r.company_name ?? "",
+    fetchedAt: r.fetched_at || null,
+    source: r.source || null,
+    marketCap: num(r.market_cap),
+    currentPrice: num(r.current_price),
+    trailingPe: num(r.trailing_pe),
+    forwardPe: num(r.forward_pe),
+    priceToBook: num(r.price_to_book),
+    bookValue: num(r.book_value),
+    trailingEps: num(r.trailing_eps),
+    forwardEps: num(r.forward_eps),
+    returnOnEquity: num(r.return_on_equity),
+    debtToEquity: num(r.debt_to_equity),
+    grossMargin: num(r.gross_margin),
+    operatingMargin: num(r.operating_margin),
+    profitMargin: num(r.profit_margin),
+    revenueGrowth: num(r.revenue_growth),
+    earningsGrowth: num(r.earnings_growth),
+    totalRevenue: num(r.total_revenue),
+    freeCashflow: num(r.free_cashflow),
+    totalCash: num(r.total_cash),
+    totalDebt: num(r.total_debt),
+    dividendYield: num(r.dividend_yield),
+    beta: num(r.beta),
+    high52w: num(r.high_52w),
+    low52w: num(r.low_52w),
+    heldInsiders: num(r.held_insiders),
+    lastReportDate: r.last_report_date || null,
+    lastEpsEstimate: num(r.last_eps_estimate),
+    lastEpsActual: num(r.last_eps_actual),
+    lastSurprisePct: num(r.last_surprise_pct),
+    nextReportDate: r.next_report_date || null,
+    nextEpsEstimate: num(r.next_eps_estimate),
+  }));
+}
+
+function parseEarnings(text: string): EarningsRow[] {
+  const rows = parse(text, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+  return rows
+    .map((r) => ({
+      symbol: (r.symbol ?? "").toUpperCase(),
+      reportDate: r.report_date ?? "",
+      epsEstimate: num(r.eps_estimate),
+      epsActual: num(r.eps_actual),
+      surprisePct: num(r.surprise_pct),
+      reported: num(r.eps_actual) !== null,
+    }))
+    .filter((row) => row.symbol && row.reportDate.length === 10)
+    .sort((a, b) => b.reportDate.localeCompare(a.reportDate));
+}
+
+function parseAnalyses(text: string): NewsAnalysis[] {
+  const rows = parse(text, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+  return rows.map((r) => ({
+    canonicalHash: r.canonical_hash ?? "",
+    eventType: r.event_type || "other",
+    sentiment: (r.sentiment || "neutral") as NewsAnalysis["sentiment"],
+    importance: Number(r.importance ?? 1),
+    confidence: Number(r.confidence ?? 0),
+    method: r.method || "rules",
+    model: r.model || null,
+    rationale: r.rationale || "",
+    classifiedAt: r.classified_at || null,
+  }));
+}
+
+/** symbol -> fundamentals snapshot; empty Map when jobs.update_fundamentals has not run. */
+export async function getFundamentals(): Promise<Map<string, Fundamentals>> {
+  const rows = await cachedParse(path.join(DATA_DIR, "fundamentals.csv"), parseFundamentals);
+  return new Map((rows ?? []).map((row) => [row.symbol, row]));
+}
+
+export async function getFundamentalsForSymbol(symbol: string): Promise<Fundamentals | null> {
+  const rows = await cachedParse(path.join(DATA_DIR, "fundamentals.csv"), parseFundamentals);
+  const wanted = symbol.toUpperCase();
+  return (rows ?? []).find((row) => row.symbol === wanted) ?? null;
+}
+
+/** Newest-first earnings history for one symbol (estimate vs actual per quarter). */
+export async function getEarningsForSymbol(symbol: string, limit = 8): Promise<EarningsRow[]> {
+  const rows = await cachedParse(path.join(DATA_DIR, "earnings.csv"), parseEarnings);
+  const wanted = symbol.toUpperCase();
+  return (rows ?? []).filter((row) => row.symbol === wanted).slice(0, limit);
+}
+
+/**
+ * Recent earnings rows for every symbol (newest first, capped per symbol).
+ * The alert board evaluates results_beat/results_miss in the browser, so it needs
+ * the comparison rows — but only the last few quarters of them.
+ */
+export async function getEarningsSnapshot(perSymbol = 4): Promise<EarningsRow[]> {
+  const rows = await cachedParse(path.join(DATA_DIR, "earnings.csv"), parseEarnings);
+  const counts = new Map<string, number>();
+  const out: EarningsRow[] = [];
+  for (const row of rows ?? []) {
+    const seen = counts.get(row.symbol) ?? 0;
+    if (seen >= perSymbol) continue;
+    counts.set(row.symbol, seen + 1);
+    out.push(row);
+  }
+  return out;
+}
+
+/** canonical_hash -> machine reading of that story. */
+export async function getNewsAnalyses(): Promise<Map<string, NewsAnalysis>> {
+  const rows = await cachedParse(path.join(DATA_DIR, "news", "analyses.csv"), parseAnalyses);
+  return new Map((rows ?? []).map((row) => [row.canonicalHash, row]));
 }
 
 /** The pipeline's own report, when it has written one. */
@@ -258,6 +383,13 @@ const EMPTY_FRESHNESS: Freshness = {
   newestPublished: null,
   newestIngested: null,
   newsSources: [],
+  fundamentals: 0,
+  fundamentalsPct: 0,
+  fundamentalsAge: null,
+  earningsRows: 0,
+  nextReport: null,
+  analysed: 0,
+  events: [],
   jobs: {},
   runLog: [],
 };
@@ -286,17 +418,32 @@ export async function getFreshness(): Promise<Freshness> {
       newestPublished: report.news?.newest_published ?? null,
       newestIngested: report.news?.newest_ingested ?? null,
       newsSources: report.news?.sources ?? [],
+      fundamentals: report.fundamentals?.symbols ?? 0,
+      fundamentalsPct: report.fundamentals?.coverage_pct ?? 0,
+      fundamentalsAge: report.fundamentals?.newest_fetch ?? null,
+      earningsRows: report.fundamentals?.earnings_rows ?? 0,
+      nextReport: report.fundamentals?.next_report ?? null,
+      analysed: report.analyses?.rows ?? 0,
+      events: report.analyses?.events ?? [],
       jobs: report.jobs ?? {},
       runLog: report.run_log ?? [],
     };
   }
 
-  const [stocks, quotes, news] = await Promise.all([
+  const [stocks, quotes, news, fundamentals, earnings, analyses] = await Promise.all([
     getStocks(),
     getQuotes(),
     cachedParse(path.join(DATA_DIR, "news", "articles.csv"), parseNews),
+    cachedParse(path.join(DATA_DIR, "fundamentals.csv"), parseFundamentals),
+    cachedParse(path.join(DATA_DIR, "earnings.csv"), parseEarnings),
+    cachedParse(path.join(DATA_DIR, "news", "analyses.csv"), parseAnalyses),
   ]);
-  if (stocks.length === 0 && quotes.size === 0 && (news ?? []).length === 0) {
+  if (
+    stocks.length === 0 &&
+    quotes.size === 0 &&
+    (news ?? []).length === 0 &&
+    (fundamentals ?? []).length === 0
+  ) {
     return EMPTY_FRESHNESS;
   }
 
@@ -305,6 +452,19 @@ export async function getFreshness(): Promise<Freshness> {
   const lastSession = lastDates.at(-1) ?? null;
   const covered = new Set<string>();
   for (const article of allNews) for (const symbol of article.symbols) covered.add(symbol);
+
+  // Yahoo keeps old quarters with no printed actual — the next report is the
+  // soonest unquoted date after the newest reported one, never a stale 2023 row.
+  const reportedDays = (earnings ?? [])
+    .filter((row) => row.reported)
+    .map((row) => row.reportDate)
+    .sort();
+  const lastReported = reportedDays.at(-1) ?? null;
+  const nextReport =
+    (earnings ?? [])
+      .filter((row) => !row.reported && (lastReported === null || row.reportDate > lastReported))
+      .map((row) => row.reportDate)
+      .sort()[0] ?? null;
 
   return {
     source: "derived",
@@ -336,6 +496,24 @@ export async function getFreshness(): Promise<Freshness> {
       .map(([source, rows]) => ({ source, rows }))
       .sort((a, b) => b.rows - a.rows)
       .slice(0, 8),
+    fundamentals: (fundamentals ?? []).length,
+    fundamentalsPct: stocks.length
+      ? Math.round(((fundamentals ?? []).length / stocks.length) * 1000) / 10
+      : 0,
+    fundamentalsAge:
+      (fundamentals ?? []).map((row) => row.fetchedAt).filter(Boolean).sort().at(-1) ?? null,
+    earningsRows: (earnings ?? []).length,
+    nextReport,
+    analysed: (analyses ?? []).length,
+    events: Object.entries(
+      (analyses ?? []).reduce<Record<string, number>>((totals, row) => {
+        totals[row.eventType] = (totals[row.eventType] ?? 0) + 1;
+        return totals;
+      }, {}),
+    )
+      .map(([event, rows]) => ({ event, rows }))
+      .sort((a, b) => b.rows - a.rows)
+      .slice(0, 10),
     jobs: {},
     runLog: [],
   };

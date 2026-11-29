@@ -87,6 +87,8 @@ export function formatDayShort(iso: string | null | undefined): string {
 export function formatCompactINR(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return "—";
   const abs = Math.abs(value);
+  // Market caps run past a lakh crore, where "₹1870999.53 Cr" stops being readable.
+  if (abs >= 1e12) return `₹${(value / 1e12).toFixed(2)} lakh cr`;
   if (abs >= 1e7) return `₹${(value / 1e7).toFixed(2)} Cr`;
   if (abs >= 1e5) return `₹${(value / 1e5).toFixed(2)} L`;
   if (abs >= 1e3) return `₹${(value / 1e3).toFixed(1)}k`;

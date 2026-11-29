@@ -104,6 +104,27 @@ def merge_stock_master(existing: pd.DataFrame | None, new_df: pd.DataFrame) -> p
     return out
 
 
+def load_master(stocks_file: Path = STOCKS_FILE) -> pd.DataFrame:
+    """Read the local stock master, raising a clear error when it is missing."""
+    path = Path(stocks_file)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found — run python -m jobs.update_market_data first")
+    return pd.read_csv(path)
+
+
+def select_stocks(
+    stocks: pd.DataFrame,
+    symbols: list[str] | None = None,
+    limit: int | None = None,
+) -> pd.DataFrame:
+    """Active rows only, narrowed by explicit symbols (wins) or a head limit."""
+    active = stocks[stocks["is_active"] == True]  # noqa: E712
+    if symbols:
+        wanted = {symbol.strip().upper() for symbol in symbols if symbol.strip()}
+        return active[active["symbol"].astype(str).str.upper().isin(wanted)]
+    return active.head(limit) if limit else active
+
+
 def update_stock_master(
     universe: str = "nifty200",
     stocks_file: Path = STOCKS_FILE,
