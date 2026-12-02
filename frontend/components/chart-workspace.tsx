@@ -2,26 +2,33 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Bookmark, Download, FileUp, Plus, X } from "lucide-react";
+import { Bookmark, Download, FileUp, Layers, Plus, Search, X } from "lucide-react";
 
 import { CandleChart, OVERLAY_COLORS, type ChartOverlay } from "@/components/candle-chart";
 import { Panel } from "@/components/ui-kit";
+import { TimeframeReadout } from "@/components/timeframe-readout";
 import {
   CHART_TYPES,
   DEFAULT_SETTINGS,
   RANGES,
-  STUDY_LABELS,
   alignOverlay,
   clampRange,
   containerHeight,
   isSymbolToken,
   normaliseLayouts,
   normaliseSettings,
+  studyPanes,
   type ChartLayout,
   type ChartSettings,
-  type ChartStudies,
   type ChartType,
 } from "@/lib/chart";
+import {
+  STUDIES,
+  STUDY_CATEGORIES,
+  STUDY_PRESETS,
+  type StudyId,
+} from "@/lib/studies";
+import { TIMEFRAMES } from "@/lib/timeframes";
 import { downloadJson, localId, STORAGE_KEYS, useLocalState } from "@/lib/storage";
 import { tvSymbolUrl } from "@/lib/tradingview";
 import type { Candle } from "@/lib/types";
@@ -113,6 +120,210 @@ function ToolButton({
     >
       {children}
     </button>
+  );
+}
+
+/** Every study turned off; presets and "remove all" start from this. */
+function allOff(): Record<StudyId, boolean> {
+  const off = {} as Record<StudyId, boolean>;
+  for (const id of Object.keys(STUDIES) as StudyId[]) off[id] = false;
+  return off;
+}
+
+/**
+ * The colour the chart draws each study with, so a chip matches its line.
+ * Computed once from the registry against an empty candle array — the maths is
+ * pure and returns an empty series, which is all the colour lookup needs.
+ */
+const STUDY_COLORS: Record<StudyId, string> = (() => {
+  const out = {} as Record<StudyId, string>;
+  for (const id of Object.keys(STUDIES) as StudyId[]) {
+    let colour = "#8d99ae";
+    try {
+      const first = STUDIES[id].series([])[0];
+      colour = first?.color ?? first?.bars?.up ?? colour;
+    } catch {
+      /* keep the neutral colour rather than break the toolbar */
+    }
+    out[id] = colour;
+  }
+  return out;
+})();
+
+/** 1-based position among the enabled panes, matching the stack order on screen. */
+function paneIndexOf(id: StudyId, active: StudyId[]): number {
+  const panes = active.filter((item) => STUDIES[item].place === "pane");
+  return panes.indexOf(id) + 1;
+}
+
+/**
+ * TradingView-style indicator picker: one button, a searchable list grouped by
+ * what the study is for, and the caveat for each one right under its name.
+ * Nothing here hardcodes a study — it reads the registry, so lib/studies.ts is
+ * the only place to add an indicator.
+ */
+function IndicatorPicker({
+  studies,
+  onToggle,
+  onPreset,
+  onClear,
+}: {
+  studies: Record<StudyId, boolean>;
+  onToggle: (id: StudyId) => void;
+  onPreset: (studies: Partial<Record<StudyId, boolean>>) => void;
+  onClear: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [term, setTerm] = useState("");
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const activeCount = (Object.keys(STUDIES) as StudyId[]).filter((id) => studies[id]).length;
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const needle = term.trim().toLowerCase();
+  const matches = (id: StudyId) => {
+    if (!needle) return true;
+    const def = STUDIES[id];
+    return `${def.label} ${def.search}`.toLowerCase().includes(needle);
+  };
+
+  return (
+    <div className="relative" ref={boxRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] transition-colors",
+          open
+            ? "border-[var(--brand)] text-foreground"
+            : "border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground",
+        )}
+      >
+        <Layers className="size-3.5" />
+        Indicators
+        <span className="tabular-nums">{activeCount}</span>
+      </button>
+
+      {open && (
+        // Anchored to the toolbar button on wide screens. Below `sm` the button
+        // sits too close to the right edge for that to stay inside the viewport,
+        // so the same panel becomes a bottom sheet instead of widening the page.
+        <div className="absolute left-0 top-[calc(100%+6px)] z-30 w-[min(92vw,380px)] max-w-[calc(100vw-3.5rem)] rounded border border-[var(--border)] bg-[var(--card)] p-2 shadow-xl max-sm:fixed max-sm:inset-x-2 max-sm:top-auto max-sm:bottom-2 max-sm:w-auto max-sm:max-w-none max-sm:max-h-[70dvh] max-sm:overflow-y-auto">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              autoFocus
+              value={term}
+              onChange={(event) => setTerm(event.target.value)}
+              placeholder={`Search ${Object.keys(STUDIES).length} indicators`}
+              aria-label="Search indicators"
+              className="w-full rounded border border-[var(--input)] bg-[var(--secondary)] py-1.5 pl-7 pr-2 text-xs outline-none focus:border-[var(--brand)]"
+            />
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
+            <span className="text-[var(--muted-foreground)]">Presets:</span>
+            {STUDY_PRESETS.map((preset) => (
+              <button
+                key={preset.name}
+                type="button"
+                title={preset.note}
+                onClick={() => onPreset(preset.studies)}
+                className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[var(--muted-foreground)] hover:border-[var(--brand)] hover:text-foreground"
+              >
+                {preset.name}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={onClear}
+              className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[var(--muted-foreground)] hover:border-[var(--down)] hover:text-[var(--down)]"
+            >
+              none
+            </button>
+          </div>
+
+          <div className="mt-2 max-h-[52vh] space-y-2 overflow-y-auto pr-1">
+            {STUDY_CATEGORIES.map((category) => {
+              const ids = (Object.keys(STUDIES) as StudyId[]).filter(
+                (id) => STUDIES[id].category === category && matches(id),
+              );
+              if (ids.length === 0) return null;
+              return (
+                <div key={category}>
+                  <p className="text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">
+                    {category}
+                  </p>
+                  <ul className="mt-1 space-y-1">
+                    {ids.map((id) => {
+                      const def = STUDIES[id];
+                      return (
+                        <li key={id}>
+                          <button
+                            type="button"
+                            onClick={() => onToggle(id)}
+                            aria-pressed={studies[id]}
+                            className={cn(
+                              "flex w-full items-start gap-2 rounded border px-2 py-1.5 text-left transition-colors",
+                              studies[id]
+                                ? "border-[var(--brand)]/50 bg-[var(--brand)]/10"
+                                : "border-[var(--border)] hover:border-[var(--brand)]/50",
+                            )}
+                          >
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "mt-0.5 size-3 shrink-0 rounded border",
+                                studies[id]
+                                  ? "border-[var(--brand)] bg-[var(--brand)]"
+                                  : "border-[var(--muted-foreground)]",
+                              )}
+                            />
+                            <span className="min-w-0">
+                              <span className="flex items-center gap-1.5 text-[11px] font-medium">
+                                {def.label}
+                                <span className="rounded bg-[var(--secondary)] px-1 text-[9px] text-[var(--muted-foreground)]">
+                                  {def.place === "overlay" ? "on price" : "own pane"}
+                                </span>
+                              </span>
+                              <span className="block text-[10px] leading-snug text-[var(--muted-foreground)]">
+                                {def.note}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })}
+            {needle &&
+              (Object.keys(STUDIES) as StudyId[]).filter(matches).length === 0 && (
+                <p className="px-1 py-2 text-[11px] text-[var(--muted-foreground)]">
+                  Nothing matches “{term}”. The registry lives in lib/studies.ts — adding an
+                  indicator takes a formula from lib/indicators.ts and one entry there.
+                </p>
+              )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -218,11 +429,18 @@ export function ChartWorkspace({
 
   const patch = (next: Partial<ChartSettings>) =>
     setStoredSettings({ ...settings, ...next } satisfies ChartSettings);
-  const patchStudies = (key: keyof ChartStudies) =>
+  const patchStudies = (key: StudyId) =>
     setStoredSettings({
       ...settings,
       studies: { ...settings.studies, [key]: !settings.studies[key] },
     } satisfies ChartSettings);
+  /** A preset switches the study set wholesale — it is a starting point, not an append. */
+  const applyPreset = (studies: Partial<Record<StudyId, boolean>>) =>
+    setStoredSettings({
+      ...settings,
+      studies: { ...allOff(), ...studies },
+    } satisfies ChartSettings);
+  const clearStudies = () => setStoredSettings({ ...settings, studies: allOff() } satisfies ChartSettings);
 
   function addSymbol(value: string) {
     const symbol = value.trim().toUpperCase();
@@ -288,6 +506,10 @@ export function ChartWorkspace({
 
   const loaded = primary?.candles.length ?? 0;
   const total = containerHeight(height, settings.studies);
+  const activeStudies = useMemo(
+    () => (Object.keys(STUDIES) as StudyId[]).filter((id) => settings.studies[id]),
+    [settings.studies],
+  );
 
   return (
     <Panel
@@ -397,6 +619,18 @@ export function ChartWorkspace({
           ))}
         </div>
         <div className="flex items-center gap-1">
+          {TIMEFRAMES.map((frame) => (
+            <ToolButton
+              key={frame.key}
+              active={settings.timeframe === frame.key}
+              onClick={() => patch({ timeframe: frame.key })}
+              title={frame.note}
+            >
+              {frame.name}
+            </ToolButton>
+          ))}
+        </div>
+        <div className="flex items-center gap-1">
           {RANGES.map((range) => (
             <ToolButton
               key={range.key}
@@ -411,18 +645,54 @@ export function ChartWorkspace({
             Log
           </ToolButton>
         </div>
-        <div className="flex flex-wrap items-center gap-1">
-          {(Object.keys(STUDY_LABELS) as (keyof ChartStudies)[]).map((study) => (
-            <ToolButton
-              key={study}
-              active={settings.studies[study]}
-              onClick={() => patchStudies(study)}
-            >
-              {STUDY_LABELS[study]}
-            </ToolButton>
-          ))}
-        </div>
+        <IndicatorPicker
+          studies={settings.studies}
+          onToggle={patchStudies}
+          onPreset={applyPreset}
+          onClear={clearStudies}
+        />
       </div>
+
+      {activeStudies.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-[var(--muted-foreground)]">On chart:</span>
+          {activeStudies.map((id) => (
+            <span
+              key={id}
+              className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--secondary)] px-1.5 py-0.5 text-[11px]"
+            >
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{ background: STUDY_COLORS[id] }}
+              />
+              {STUDIES[id].label}
+              <span className="text-[10px] text-[var(--muted-foreground)]">
+                {STUDIES[id].place === "overlay" ? "price" : `pane ${paneIndexOf(id, activeStudies)}`}
+              </span>
+              <button
+                type="button"
+                onClick={() => patchStudies(id)}
+                aria-label={`Remove ${STUDIES[id].label}`}
+                className="text-[var(--muted-foreground)] hover:text-[var(--down)]"
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
+          <span className="text-[10px] text-[var(--muted-foreground)]">
+            {studyPanes(settings.studies)} pane{studyPanes(settings.studies) === 1 ? "" : "s"}
+            {" · "}
+            <button
+              type="button"
+              onClick={clearStudies}
+              className="underline decoration-dotted hover:text-foreground"
+            >
+              remove all
+            </button>
+          </span>
+        </div>
+      )}
 
       {error && (
         <p className="text-xs text-[var(--down)]">
@@ -472,6 +742,18 @@ export function ChartWorkspace({
           Compare lines are percent change since the first session in view and sit in the lower part
           of the price pane on their own scale — hover the chart to read each one in the legend.
         </p>
+      )}
+
+      {primary && primary.candles.length > 0 && (
+        <div className="space-y-2 border-t border-[var(--border)] pt-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-sm font-semibold">{primary.symbol} across timeframes</h3>
+            <span className="text-[10px] text-[var(--muted-foreground)]">
+              weekly / monthly / quarterly bars are aggregated from the stored daily sessions
+            </span>
+          </div>
+          <TimeframeReadout candles={primary.candles} symbol={primary.symbol} />
+        </div>
       )}
 
       {showLayouts && (

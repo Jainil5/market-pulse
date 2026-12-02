@@ -3,6 +3,7 @@ import { readdir, stat } from "node:fs/promises";
 
 import { parse } from "csv-parse/sync";
 
+import { buildScreenerRow, type ScreenerRow } from "@/lib/screener";
 import type {
   Candle,
   CalibrationBin,
@@ -211,6 +212,36 @@ export async function getQuote(symbol: string): Promise<Quote | null> {
   if (!stock) return null;
   const candles = await getCandles(stock.stock_id, 400);
   return toQuote(stock, candles);
+}
+
+/**
+ * Screener universe: one row per symbol that has stored sessions, with its
+ * fundamentals snapshot when `data/fundamentals.csv` has one, plus the technicals
+ * computed from its own price history.
+ *
+ * Same mtime-keyed cache as every other read, so the first request after a refresh
+ * re-parses the price files and every later one is free. ~200 symbols x ~250
+ * sessions of moving averages, RSI, ADX, ATR, OBV and Supertrend: a few hundred
+ * milliseconds on a cold cache, and only on /screener.
+ */
+export async function getScreenerRows(): Promise<ScreenerRow[]> {
+  const [stocks, files, fundamentals] = await Promise.all([
+    getStocks(),
+    listPriceFiles(),
+    getFundamentals(),
+  ]);
+  const rows = await Promise.all(
+    stocks.map(async (stock) => {
+      const filePath = files.get(stock.stock_id);
+      if (!filePath) return null;
+      const candles = await cachedParse(filePath, parseCandles);
+      if (!candles || candles.length === 0) return null;
+      return buildScreenerRow(stock, candles, fundamentals.get(stock.symbol.toUpperCase()) ?? null);
+    }),
+  );
+  return rows
+    .filter((row): row is ScreenerRow => row !== null)
+    .sort((a, b) => a.symbol.localeCompare(b.symbol));
 }
 
 function parseNews(text: string): NewsArticle[] {

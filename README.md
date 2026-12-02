@@ -54,13 +54,29 @@ live ticks, intraday bars and drawing tools.
 - Next.js 16 frontend in TradingView's dark theme, reading those CSVs
   directly (see [Frontend](#frontend-market-intelligence)):
   - **Own charting** (`/chart`, `lightweight-charts` 5.3) — candles, bars, line
-    and area drawn from `data/prices/*.csv` through `/api/candles`, with SMA 20/50,
-    EMA 20, Bollinger 20·2, a volume pane, RSI 14 and MACD 12·26·9 in their own
-    panes, a logarithmic axis, up to 12 symbols compared as percent-change lines,
-    a crosshair OHLCV readout, session-based ranges (1M/3M/6M/1Y/Max) and saved
-    layouts (export/import JSON). Studies are computed in the browser from the
-    same rows the pipeline wrote — indicator maths in `lib/indicators.ts` is
-    cross-checked against an independent implementation.
+    and area drawn from `data/prices/*.csv` through `/api/candles`, with **21
+    studies from one registry** (`lib/studies.ts`): SMA 20/50/200, EMA 20/50,
+    Bollinger 20·2, Keltner, Supertrend 10·3, Ichimoku, window-anchored VWAP,
+    volume, RSI 14, MACD 12·26·9, Stochastic, ADX 14 (+DI/−DI), MFI, CCI,
+    Williams %R, OBV, ROC and ATR — searchable picker with categories, presets
+    and removable chips, panes stacked under the price series, crossover/crossunder
+    marks, and a logarithmic axis. Bars can be aggregated to **1D/1W/1M/3M** from
+    the stored sessions (`lib/timeframes.ts`), with a multi-timeframe read that
+    counts what each indicator says per timeframe and shows the votes behind it.
+    Up to 12 symbols compared as percent-change lines, crosshair OHLCV readout,
+    session-based ranges (1M/3M/6M/1Y/Max), saved layouts (export/import JSON).
+    Studies are computed over the full stored history in the browser from the rows
+    the pipeline wrote, so a 1-month chart still shows a real SMA 50; the math in
+    `lib/indicators.ts` is cross-checked twice — `npm run check:indicators`
+    (7 series × 105 comparisons, largest deviation 1.3e-11) and
+    `npm run check:screener` for the columns, filter semantics and bar aggregation.
+  - **Stock screener** (`/screener`) — up to 8 conditions over 23 fields (price,
+    volume ratio, position in the stored range, RSI/ADX/MACD histogram/ROC/ATR%,
+    Supertrend and gold-cross flags, plus the fundamentals snapshot), sector chips,
+    five presets, 16 sortable columns, saved screens and CSV export, all running in
+    the browser on the same rows the chart draws — no API needed. A symbol with no
+    value for a filtered field is excluded **and counted** on the board, so a screen
+    narrowed by missing data reads as that rather than as a clean result.
   - **TradingView chart widgets** — advanced chart, technical-analysis gauge,
     symbol info, ticker tape, events and mini-symbol strips, all on `NSE:`
     symbols, with a Recharts fallback when the widgets can't load. Kept for live
@@ -115,12 +131,13 @@ live ticks, intraday bars and drawing tools.
   the others as not built rather than silently dropping them).
 - Intraday alert ticks — delivery today follows the daily close, so minute-level
   triggers still belong in TradingView's own alerts.
-- Intraday and multi-timeframe charts — the store holds one row per session, so
-  the in-house chart is daily-only until a bar-level feed lands; TradingView's
-  widget covers intraday in the meantime.
-- Server-side studies and cross-device layouts — indicators are computed in the
-  browser and layouts live in `localStorage`; exporting/importing JSON is the
-  bridge until they move to the database phase.
+- Intraday charts — weekly/monthly/quarterly bars are now aggregated from the
+  stored daily sessions, but the store still holds one row per session, so 1H/15m
+  and a true session-anchored VWAP wait for a bar-level feed; TradingView's widget
+  covers intraday in the meantime.
+- Server-side studies and cross-device layouts/screens — indicators are computed in
+  the browser and layouts and saved screens live in `localStorage`; exporting/importing
+  JSON is the bridge until they move to the database phase.
 - News summaries with provenance (the event read ships; per-story abstracts don't).
 - Supabase migration from the CSV store (schema + `--sync` already built).
 - Probability forecasts — the harness, the gate and the record ship; the
@@ -209,7 +226,8 @@ server and renders the intelligence layer. No database, no backend API process.
 | `/` | Market overview: session tiles, advance/decline breadth, sector heat, top gainers/losers, volume spikes, newest disclosures, index tape, events calendar. |
 | `/stocks` | Stock directory: search, sector chips, sortable quotes table with sparklines and spike flags, biggest movers / most-traded panels, plus a link to TradingView's own screener. |
 | `/stocks/[symbol]` | Detail page: snapshot tiles, our own chart for the stored sessions, TradingView symbol strip + advanced chart (Recharts fallback), fundamentals panel and estimate-vs-actual earnings history, per-symbol disclosures, sector peers, news timeline, technical gauge, alert shortcuts. |
-| `/chart` | In-house chart workspace: symbol rail (up to 12), chart type, session ranges, studies, log axis, compare lines, crosshair readout, saved layouts with export/import. Deep-linkable via `?symbol=&compare=`. |
+| `/chart` | In-house chart workspace: symbol rail (up to 12), chart type, session ranges, 21 studies from `lib/studies.ts`, 1D/1W/1M/3M bar aggregation, multi-timeframe read, log axis, compare lines, crosshair readout, saved layouts with export/import. Deep-linkable via `?symbol=&compare=`. |
+| `/screener` | Stock screener: up to 8 conditions across 23 price/technical/fundamental fields, sector chips, presets, sortable board, saved screens, CSV export, and a hand-off of any result set to `/chart`. Runs in the browser on the same rows the chart draws. Deep-linkable via `?sector=&sort=&dir=`. |
 | `/watchlist` | Multiple watchlists with news counts, alert links, seed-from-gainers, export. |
 | `/portfolio` | Holdings book with last-close valuation, overall/day P&L, weight and sector-exposure bars. |
 | `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method, relevance and event type, with paging and a classifier read of the corpus (event mix, P4+ stories). |
@@ -227,17 +245,59 @@ server and renders the intelligence layer. No database, no backend API process.
 once, and `components/candle-chart.tsx` renders it with `lightweight-charts`.
 Ranges are counts of sessions (1M = 22, 3M = 66, 6M = 126, 1Y = 250, Max =
 everything stored) rather than calendar spans, so switching 1M/3M/6M/1Y never
-refetches and the server render never reads a clock. Studies — SMA 20/50,
-EMA 20, Bollinger 20·2, volume, RSI 14, MACD 12·26·9 — are computed in
+refetches and the server render never reads a clock. Studies are one registry —
+`lib/studies.ts` holds id, label, category, colour, pane-or-overlay, whether the
+study is window-anchored, its compute function and its legend readout — and 21
+entries read from it: SMA 20/50/200, EMA 20/50, Bollinger 20·2, Keltner,
+Supertrend 10·3, Ichimoku, VWAP, volume, RSI 14, MACD 12·26·9, Stochastic, ADX 14
+(+DI/−DI), MFI, CCI, Williams %R, OBV, ROC, ATR. The maths lives in
 `lib/indicators.ts` (index-aligned, `null` warm-ups, Wilder RSI, SMA-seeded EMA,
-signal line on the non-null MACD subsequence) and cross-checked against an
-independent implementation. Volume/RSI/MACD get their own panes; the container
-grows by 96px + 8px separator per pane so the price pane keeps the height asked
-for. Comparing symbols plots each as a percent-change line since the first
-session in view on its own hidden scale, and the crosshair legend reads the
-values. Chart settings and saved layouts persist in `localStorage`
-(`mi.chart.settings.v1`, `mi.chart.layouts.v1`) and export/import as JSON. The
-library is imported inside an effect, so it never runs during SSR.
+signal line on the non-null MACD subsequence) and is cross-checked against a
+second implementation written straight from the definitions — `npm run
+check:indicators`, 7 series × 105 comparisons, largest deviation 1.3e-11. Studies
+are computed over the *full* stored history and then trimmed to the visible
+window, so an SMA 50 on a 1-month chart is the real SMA 50; only window-anchored
+studies (`windowed: true`, VWAP) compute on what is on screen. Weekly, monthly and
+quarterly bars are aggregated from the stored daily sessions by
+`lib/timeframes.ts` (open of the first session in the bucket, the extremes inside
+it, close of the last, volume summed, dated by that last session) — there is no
+intraday data in the store, so no intraday button is offered, and the chart says
+"N weekly bars from M sessions" instead. Each pane adds 96px + an 8px separator so
+the price pane keeps the height asked for; overlay studies draw on the price pane,
+pane studies stack in registry order, and Supertrend splits into a long and a short
+line so the regime change is visible. Comparing symbols plots each as a
+percent-change line since the first session in view on its own hidden scale, and
+the crosshair legend reads the values. Chart settings (type, range, timeframe,
+which studies, log) and saved layouts persist in `localStorage`
+(`mi.chart.settings.v1`, `mi.chart.layouts.v1`) and export/import as JSON; legacy
+seven-boolean study settings migrate into the registry silently. The library is
+imported inside an effect, so it never runs during SSR.
+
+**A chart read is not a prediction.** The multi-timeframe table under the chart
+counts, per timeframe, what price-vs-averages, RSI, MACD, Stochastic, ADX,
+Supertrend and 12-bar OBV say, and labels the result "indicator tally, not a
+forecast" with each cell's vote expandable. A study with too little history at that
+granularity is listed as unavailable rather than cast as a neutral vote, and none
+of it is written to `data/research/signals.csv` — that file only ever comes from
+the walk-forward gate on `/predictions`.
+
+**Screener.** `/screener` screens the store rather than a data feed. The server
+builds one row per symbol with price history (`getScreenerRows()` in
+`lib/csv-store.ts` reads the stock master, every `data/prices/*.csv` and
+`data/fundamentals.csv` in one mtime-cached pass); `lib/screener.ts` turns each
+into 23 fields — last close, session change, volume, volume-vs-20-session-average,
+position in the stored range, RSI 14, ADX 14, MACD histogram, ROC 20, ATR%, the
+Supertrend and gold-cross flags, plus the fundamentals snapshot — each carrying the
+note the UI shows for where its number came from. Conditions, sorting, saved screens
+and the CSV export run in the browser, so the board needs no API and works offline.
+The semantics are the honest ones: a condition on a field a symbol has no value for
+excludes that symbol **and is counted**, so the board says "N symbols dropped for
+having no value on a filtered field" instead of quietly shrinking; rows with no value
+for the sort column always land last in either direction; fundamentals are labelled
+a snapshot (never point-in-time) and therefore excluded from anything backtestable;
+an unknown `?sector=` link filters nothing and says so. `npm run check:screener`
+asserts all of it — 1,878 recomputations and semantics checks against the current
+store.
 
 **Positioning vs. TradingView.** Charting is now ours: every candle, study and
 comparison on `/chart` and on the stock pages comes from our own CSV store, so
@@ -252,8 +312,9 @@ results day, alert rules evaluated against all of it, the portfolio book, and a
 research assistant grounded in the local data.
 
 **Where state lives.** Prices, news and the stock master come from the server
-(CSVs). Watchlists, portfolio holdings, alert rules, chart settings, saved chart
-layouts and the research thread are stored in the browser under `mi.*.v1`
+(CSVs). Watchlists, portfolio holdings, alert rules, chart settings (which of the
+21 studies are on, which timeframe is drawn), saved chart layouts, saved screens
+and the research thread are stored in the browser under `mi.*.v1`
 localStorage keys — chart layouts export/import as JSON so they can move between
 devices. Alert rules are the one piece that can also live in Supabase: apply
 migration 004, set the two
@@ -376,10 +437,17 @@ Quality gates used by CI:
 
 ```bash
 cd frontend
-npm run lint      # eslint (flat config, eslint-config-next)
-npx tsc --noEmit  # types
-npm run build     # next build with cacheComponents + partial prerender
+npm run lint         # eslint (flat config, eslint-config-next)
+npx tsc --noEmit     # types
+npm run build        # next build with cacheComponents + partial prerender
+npm run check:indicators  # every study vs a textbook recomputation (no test runner)
+npm run check:screener    # screener columns, filter semantics, bar aggregation
 ```
+
+The two checkers are plain node scripts (`frontend/scripts/`) that import the app's
+own TypeScript through `--experimental-strip-types`, so indicator and screener
+correctness is verified even though the frontend has no test runner. They run on the
+CSV store when it is present and on a fixed synthetic series when it is not.
 
 ### 4. Keeping the store fresh
 
@@ -595,7 +663,11 @@ worker in Phase 3).
 | 5 | Digests & notifications | ✅ `jobs.send_digest` — per-session board to email, deduped per owner |
 | 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
 | 7 | Prediction research (walk-forward eval, calibration) | ✅ `jobs.evaluate_predictions` + `/predictions`: 9 pre-registered specs × 2 horizons, purged/embargoed expanding-window folds, rank IC + t-stat, per-date AUC, Brier and calibration slope against a majority-class baseline, and a 7-criterion gate fixed in config before the run. On the current store **no spec cleared it**, so `signals.csv` is deliberately empty — the forecasts stay unpublished |
-| 8 | Own charting layer — `lightweight-charts` candlesticks from the CSV store, saved layouts, multi-pane indicators | ✅ `/chart` + `/api/candles`: candles/bars/line/area, SMA/EMA/Bollinger, volume + RSI + MACD panes, log axis, compare mode, browser-saved layouts with export/import (intraday and drawings still TradingView's) |
+| 8 | Own charting layer — `lightweight-charts` candlesticks from the CSV store, saved layouts, multi-pane indicators | ✅ `/chart` + `/api/candles`: candles/bars/line/area, browser-saved layouts with export/import (drawings stay TradingView's) |
+| 9 | TradingView-style analysis on the data we actually have | ✅ this release: **21-study registry** (`lib/studies.ts`) with a searchable picker, presets and removable chips; **1D/1W/1M/3M** bar aggregation with a multi-timeframe read; **`/screener`** with 23 fields × 8 conditions, saved screens and CSV export; indicator and aggregation maths covered by `npm run check:indicators` and `npm run check:screener` |
+| 10 | Smart alerts (multi-condition, indicator-crossing, trailing), portfolio analytics (P&L series, drawdown, Sharpe, correlation, contributors), volume profile (VPOC/VAH/VAL) | planned — all three computable from the stored OHLCV, no new endpoint needed |
+| 11 | Backtesting on the Phase 7 discipline, a deterministic local "chart read" for AI chart analysis, an assistant grounded in screener/chart/portfolio context | planned — a backtest must not be published as an edge until the gate on `/predictions` clears it |
+| 12 | Options analytics, footprint charts, market replay | waiting on data — the store has no options chain, no intraday bars and no tick tape, so these ship as UI + math with empty states that name the endpoint the backend still has to provide |
 
 Full product spec and design decisions:
 [`docs/superpowers/specs/`](docs/superpowers/specs/).

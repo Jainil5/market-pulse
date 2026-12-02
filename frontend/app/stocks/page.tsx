@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Bell, Table2 } from "lucide-react";
+import { Bell, Filter, Table2 } from "lucide-react";
 import { StockBoard } from "@/components/stock-board";
 import { SetupNotice } from "@/components/setup-notice";
 import { getDataStatus, getQuotes, getStocks } from "@/lib/csv-store";
@@ -39,6 +39,13 @@ export default async function StocksPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={sector ? `/screener?sector=${encodeURIComponent(sector)}` : "/screener"}
+            className="inline-flex items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-1 text-xs font-medium hover:border-[var(--brand)]"
+          >
+            <Filter className="size-3.5" />
+            Screen{sector ? ` ${sector}` : ""}
+          </Link>
           <Link
             href="/alerts"
             className="inline-flex items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-1 text-xs font-medium hover:border-[var(--brand)]"

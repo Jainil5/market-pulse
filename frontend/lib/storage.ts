@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   layout: "mi.layout.v1",
   chartSettings: "mi.chart.settings.v1",
   chartLayouts: "mi.chart.layouts.v1",
+  screener: "mi.screener.v1",
 } as const;
 
 /**
@@ -65,6 +66,17 @@ export function useLocalState<T>(key: string, initial: T) {
 /** Trigger a client-side JSON download (alert rules, watchlist export). */
 export function downloadJson(filename: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+/** Download a text file (CSV export of a screen). */
+export function downloadText(filename: string, text: string, mime = "text/csv") {
+  const blob = new Blob([text], { type: `${mime};charset=utf-8` });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "check:indicators": "node --experimental-strip-types scripts/check-indicators.mjs",
+    "check:screener": "node --experimental-strip-types scripts/check-screener.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",

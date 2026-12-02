@@ -17,16 +17,21 @@ import {
   containerHeight,
   type ChartSettings,
 } from "@/lib/chart";
-import { bollinger, ema, macd, rsi, sma, toLine, volumePoints } from "@/lib/indicators";
+import { toLine } from "@/lib/indicators";
+import { computeStudies, type StudyFormat, type StudySeries } from "@/lib/studies";
+import { describeSeries, resample } from "@/lib/timeframes";
 import type { Candle } from "@/lib/types";
 
 /**
  * The app's own candle chart, drawn with lightweight-charts from the CSV store.
  *
  * Why not the TradingView widget: this chart has to show the numbers the
- * pipeline computed (our SMA/RSI/MACD, our session window, our saved layouts)
+ * pipeline computed (our SMA/RSI/MACD/ADX, our session window, our saved layouts)
  * and it has to work when the browser cannot reach s3.tradingview.com. The
  * widgets stay on the stock page for live ticks and drawing tools.
+ *
+ * What it draws is decided by the study registry (`lib/studies.ts`) rather than a
+ * hardcoded list, so adding an indicator means adding one entry there.
  *
  * Two rules keep it safe under cacheComponents and React:
  *  - the library is imported inside an effect, never at module scope, so nothing
@@ -41,6 +46,7 @@ const DOWN = "#ef5350";
 const GRID = "rgba(42, 46, 57, 0.6)";
 const AXIS = "#787b86";
 const BORDER = "#2a2e39";
+const MUTED = "#8d99ae";
 
 /**
  * Compare lines get their own scale, hidden from the axis. A percentage line on
@@ -50,16 +56,9 @@ const BORDER = "#2a2e39";
  */
 const COMPARE_SCALE = "compare";
 
-const SMA20_COLOR = "#f5a623";
-const SMA50_COLOR = "#7e57c2";
-const EMA20_COLOR = "#29b6f6";
-const BAND_COLOR = "rgba(141, 153, 174, 0.7)";
-const VOLUME_UP = "rgba(38, 166, 154, 0.6)";
-const VOLUME_DOWN = "rgba(239, 83, 80, 0.6)";
-
 /**
- * One colour per overlay symbol. Deliberately none of the study colours above,
- * so a compare line can never be mistaken for the SMA on the same pane.
+ * One colour per overlay symbol. Deliberately none of the study colours in
+ * lib/studies.ts, so a compare line can never be mistaken for a moving average.
  */
 export const OVERLAY_COLORS = [
   "#e91e63",
@@ -80,6 +79,13 @@ export interface ChartOverlay {
   points: { date: string; close: number }[];
 }
 
+interface StudyReadout {
+  title: string;
+  value: number | null;
+  color: string | null;
+  format: StudyFormat;
+}
+
 interface ReadoutRow {
   date: string;
   open: number;
@@ -88,9 +94,7 @@ interface ReadoutRow {
   close: number;
   changePct: number | null;
   volume: number;
-  rsi: number | null;
-  macd: number | null;
-  signal: number | null;
+  studies: StudyReadout[];
   overlays: { symbol: string; value: number | null }[];
 }
 
@@ -103,11 +107,22 @@ function pct(value: number | null) {
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
+/** Indian-market shorthand: crore and lakh, signed so OBV can go negative. */
 function compact(value: number) {
-  if (value >= 1e7) return `${(value / 1e7).toFixed(2)} Cr`;
-  if (value >= 1e5) return `${(value / 1e5).toFixed(2)} L`;
-  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
-  return String(Math.round(value));
+  const sign = value < 0 ? "-" : "";
+  const size = Math.abs(value);
+  if (size >= 1e7) return `${sign}${(size / 1e7).toFixed(2)} Cr`;
+  if (size >= 1e5) return `${sign}${(size / 1e5).toFixed(2)} L`;
+  if (size >= 1e3) return `${sign}${(size / 1e3).toFixed(1)}k`;
+  return `${sign}${size < 10 ? size.toFixed(1) : Math.round(size)}`;
+}
+
+function formatValue(value: number | null, format: StudyFormat): string {
+  if (value === null || !Number.isFinite(value)) return "—";
+  if (format === "price") return money(value);
+  if (format === "index") return value.toFixed(1);
+  if (format === "percent") return pct(value);
+  return compact(value);
 }
 
 /** Percent change from the overlay's own first close, so any two listings share an axis. */
@@ -146,13 +161,18 @@ function Legend({ row }: { row: ReadoutRow | null }) {
         C <span className={tone}>{money(row.close)}</span>
       </span>
       <span className={tone}>{pct(row.changePct)}</span>
-      <span className="text-[var(--muted-foreground)]">Vol {compact(row.volume)}</span>
-      {row.rsi !== null && <span style={{ color: SMA20_COLOR }}>RSI {row.rsi.toFixed(1)}</span>}
-      {row.macd !== null && (
-        <span style={{ color: EMA20_COLOR }}>
-          MACD {money(row.macd)} · sig {row.signal === null ? "—" : money(row.signal)}
+      {row.studies.map((study) => (
+        <span
+          key={study.title}
+          style={study.color ? { color: study.color } : undefined}
+          className={study.color ? undefined : "text-[var(--muted-foreground)]"}
+        >
+          {study.title}{" "}
+          <span className="text-[var(--foreground)]">
+            {formatValue(study.value, study.format)}
+          </span>
         </span>
-      )}
+      ))}
       {row.overlays.map((overlay, index) => (
         <span key={overlay.symbol} style={{ color: OVERLAY_COLORS[index % OVERLAY_COLORS.length] }}>
           {overlay.symbol} {pct(overlay.value)}
@@ -187,7 +207,15 @@ export function CandleChart({
   const [failed, setFailed] = useState<string | null>(null);
   const [row, setRow] = useState<ReadoutRow | null>(null);
 
-  const view = useMemo(() => clampRange(candles, settings.range), [candles, settings.range]);
+  // Daily rows -> the requested timeframe, then the visible window. Studies run
+  // over `series` (all bars at this timeframe) and are trimmed to `view`, so a
+  // 1M chart still shows an SMA 50 that had 50 sessions to form.
+  const series = useMemo(() => resample(candles, settings.timeframe), [candles, settings.timeframe]);
+  const view = useMemo(() => clampRange(series.candles, settings.range), [series, settings.range]);
+  const computed = useMemo(
+    () => computeStudies(series.candles, view, settings.studies),
+    [series, view, settings.studies],
+  );
   const overlayLists = useMemo(
     () => overlays.filter((overlay) => overlay.points.length > 1),
     [overlays],
@@ -255,15 +283,23 @@ export function CandleChart({
     if (!ready || !chart || !lwc) return;
 
     const dates = view.map((candle) => candle.trading_date);
-    const closes = view.map((candle) => candle.close);
-    const studies = settings.studies;
-    const rsiValues = studies.rsi ? rsi(closes) : null;
-    const macdResult = studies.macd ? macd(closes) : null;
+
+    /** One legend entry per series that asked to be in it. */
+    const legendSeries: { series: StudySeries; studyTitle: string }[] = [];
+    for (const study of computed) {
+      for (const line of study.series) {
+        if (!line.legend) continue;
+        legendSeries.push({
+          series: line,
+          studyTitle: study.series.length > 1 ? line.title : study.def.short,
+        });
+      }
+    }
 
     // Readout rows, so the legend can show the exact session under the crosshair.
     const rows = new Map<string, ReadoutRow>();
     view.forEach((candle, index) => {
-      const previous = index > 0 ? closes[index - 1] : 0;
+      const previous = index > 0 ? view[index - 1].close : 0;
       rows.set(candle.trading_date, {
         date: candle.trading_date,
         open: candle.open,
@@ -272,9 +308,12 @@ export function CandleChart({
         close: candle.close,
         changePct: previous ? ((candle.close - previous) / previous) * 100 : null,
         volume: candle.volume,
-        rsi: rsiValues ? rsiValues[index] : null,
-        macd: macdResult ? macdResult.macd[index] : null,
-        signal: macdResult ? macdResult.signal[index] : null,
+        studies: legendSeries.map(({ series: line, studyTitle }) => ({
+          title: studyTitle,
+          value: line.values[index] ?? null,
+          color: line.color ?? (line.bars ? null : MUTED),
+          format: line.format,
+        })),
         overlays: overlayLists.map((overlay) => {
           const point = overlay.points.find((item) => item.date === candle.trading_date);
           const base = overlay.points.length ? overlay.points[0].close : 0;
@@ -291,7 +330,7 @@ export function CandleChart({
     setRow(lastRow);
 
     const heldRange = chart.timeScale().getVisibleLogicalRange();
-    seriesRef.current.forEach((series) => chart.removeSeries(series));
+    seriesRef.current.forEach((seriesApi) => chart.removeSeries(seriesApi));
     seriesRef.current = [];
     if (view.length === 0) return;
 
@@ -307,19 +346,19 @@ export function CandleChart({
     const closesOnly = view.map((candle) => ({ time: candle.trading_date, value: candle.close }));
 
     if (settings.type === "candles") {
-      const series = chart.addSeries(
+      const seriesApi = chart.addSeries(
         lwc.CandlestickSeries,
         { upColor: UP, downColor: DOWN, borderVisible: false, wickUpColor: UP, wickDownColor: DOWN },
         0,
       );
-      series.setData(ohlc);
-      created.push(series);
+      seriesApi.setData(ohlc);
+      created.push(seriesApi);
     } else if (settings.type === "bars") {
-      const series = chart.addSeries(lwc.BarSeries, { upColor: UP, downColor: DOWN }, 0);
-      series.setData(ohlc);
-      created.push(series);
+      const seriesApi = chart.addSeries(lwc.BarSeries, { upColor: UP, downColor: DOWN }, 0);
+      seriesApi.setData(ohlc);
+      created.push(seriesApi);
     } else if (settings.type === "area") {
-      const series = chart.addSeries(
+      const seriesApi = chart.addSeries(
         lwc.AreaSeries,
         {
           lineColor: UP,
@@ -329,20 +368,61 @@ export function CandleChart({
         },
         0,
       );
-      series.setData(closesOnly);
-      created.push(series);
+      seriesApi.setData(closesOnly);
+      created.push(seriesApi);
     } else {
-      const series = chart.addSeries(lwc.LineSeries, { color: UP, lineWidth: 2 }, 0);
-      series.setData(closesOnly);
-      created.push(series);
+      const seriesApi = chart.addSeries(lwc.LineSeries, { color: UP, lineWidth: 2 }, 0);
+      seriesApi.setData(closesOnly);
+      created.push(seriesApi);
     }
     const [priceSeries] = created;
 
-    const line = (pane: number, data: { time: string; value: number }[], color: string, width: LineWidth = 1) => {
-      const series = chart.addSeries(lwc.LineSeries, { color, lineWidth: width }, pane);
-      series.setData(data);
-      created.push(series);
-      return series;
+    const line = (
+      pane: number,
+      data: { time: string; value: number }[],
+      color: string,
+      width: LineWidth = 1,
+    ) => {
+      const seriesApi = chart.addSeries(
+        lwc.LineSeries,
+        { color, lineWidth: width, priceLineVisible: false },
+        pane,
+      );
+      seriesApi.setData(data);
+      created.push(seriesApi);
+      return seriesApi;
+    };
+
+    /** Histogram series, coloured bar by bar from the study's own rule. */
+    const bars = (pane: number, barsOf: StudySeries) => {
+      const colors = barsOf.bars;
+      const seriesApi = chart.addSeries(
+        lwc.HistogramSeries,
+        {
+          priceLineVisible: false,
+          lastValueVisible: false,
+          // Share the axis formatting with the number the pipeline stores.
+          ...(barsOf.format === "volume" ? { priceFormat: { type: "volume" as const } } : {}),
+        },
+        pane,
+      );
+      seriesApi.setData(
+        view
+          .map((candle, index) => {
+            const value = barsOf.values[index];
+            if (value === null || !Number.isFinite(value)) return null;
+            const positive =
+              colors?.by === "direction" ? candle.close >= candle.open : value >= 0;
+            return {
+              time: candle.trading_date,
+              value,
+              color: positive ? colors?.up ?? UP : colors?.down ?? DOWN,
+            };
+          })
+          .filter((point): point is { time: string; value: number; color: string } => point !== null),
+      );
+      created.push(seriesApi);
+      return seriesApi;
     };
 
     /**
@@ -352,7 +432,7 @@ export function CandleChart({
      * legend instead of an axis.
      */
     const compareLine = (data: { time: string; value: number }[], color: string) => {
-      const series = chart.addSeries(
+      const seriesApi = chart.addSeries(
         lwc.LineSeries,
         {
           color,
@@ -363,86 +443,64 @@ export function CandleChart({
         },
         0,
       );
-      series.setData(data);
-      created.push(series);
+      seriesApi.setData(data);
+      created.push(seriesApi);
     };
 
-    // Overlays on the price pane.
-    if (studies.sma20) line(0, toLine(dates, sma(closes, 20)), SMA20_COLOR);
-    if (studies.sma50) line(0, toLine(dates, sma(closes, 50)), SMA50_COLOR);
-    if (studies.ema20) line(0, toLine(dates, ema(closes, 20)), EMA20_COLOR);
-    if (studies.bollinger) {
-      const bands = bollinger(closes);
-      line(0, toLine(dates, bands.upper), BAND_COLOR);
-      line(0, toLine(dates, bands.lower), BAND_COLOR);
+    const markTone = (tone: "up" | "down" | "neutral") =>
+      tone === "up"
+        ? "rgba(38,166,154,0.55)"
+        : tone === "down"
+          ? "rgba(239,83,80,0.55)"
+          : "rgba(120,123,134,0.6)";
+
+    // Overlays go on the price pane, panes stack below in registry order.
+    let pane = 1;
+    for (const study of computed) {
+      if (study.def.place === "overlay") {
+        for (const seriesLine of study.series) {
+          if (!seriesLine.color) continue;
+          line(0, toLine(dates, seriesLine.values), seriesLine.color, seriesLine.width ?? 1);
+        }
+        continue;
+      }
+      const target = pane;
+      pane += 1;
+      let anchored: ISeriesApi<SeriesType> | null = null;
+      for (const seriesLine of study.series) {
+        if (seriesLine.bars) {
+          bars(target, seriesLine);
+        } else if (seriesLine.color) {
+          anchored = line(target, toLine(dates, seriesLine.values), seriesLine.color, seriesLine.width ?? 1);
+        }
+      }
+      if (!anchored) continue;
+      for (const mark of study.def.marks ?? []) {
+        anchored.createPriceLine({
+          price: mark.value,
+          color: markTone(mark.tone),
+          lineWidth: 1,
+          lineStyle: lwc.LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: mark.label,
+        });
+      }
+      if (study.def.zero) {
+        anchored.createPriceLine({
+          price: 0,
+          color: "rgba(120,123,134,0.6)",
+          lineWidth: 1,
+          lineStyle: lwc.LineStyle.Dashed,
+          axisLabelVisible: false,
+          title: "",
+        });
+      }
+      anchored.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
     }
+
     overlayLists.forEach((overlay, index) => {
       compareLine(overlayLine(overlay.points), OVERLAY_COLORS[index % OVERLAY_COLORS.length]);
     });
-
-    // Study panes, in a fixed order so toggling one does not move the others.
-    let pane = 1;
-    if (studies.volume) {
-      const series = chart.addSeries(
-        lwc.HistogramSeries,
-        { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false },
-        pane,
-      );
-      series.setData(volumePoints(view, VOLUME_UP, VOLUME_DOWN));
-      created.push(series);
-      pane += 1;
-    }
-    if (studies.rsi && rsiValues) {
-      const series = line(pane, toLine(dates, rsiValues), SMA20_COLOR);
-      series.createPriceLine({
-        price: 70,
-        color: "rgba(239,83,80,0.55)",
-        lineWidth: 1,
-        lineStyle: lwc.LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: "overbought",
-      });
-      series.createPriceLine({
-        price: 30,
-        color: "rgba(38,166,154,0.55)",
-        lineWidth: 1,
-        lineStyle: lwc.LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: "oversold",
-      });
-      series.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } });
-      pane += 1;
-    }
-    if (studies.macd && macdResult) {
-      const histogram = chart.addSeries(
-        lwc.HistogramSeries,
-        { priceLineVisible: false, lastValueVisible: false },
-        pane,
-      );
-      histogram.setData(
-        view.map((candle, index) => {
-          const value = macdResult.histogram[index] ?? 0;
-          return {
-            time: candle.trading_date,
-            value,
-            color: value >= 0 ? "rgba(38,166,154,0.7)" : "rgba(239,83,80,0.7)",
-          };
-        }),
-      );
-      histogram.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
-      created.push(histogram);
-      const macdSeries = line(pane, toLine(dates, macdResult.macd), EMA20_COLOR);
-      line(pane, toLine(dates, macdResult.signal), SMA20_COLOR);
-      macdSeries.createPriceLine({
-        price: 0,
-        color: "rgba(120,123,134,0.6)",
-        lineWidth: 1,
-        lineStyle: lwc.LineStyle.Dashed,
-        axisLabelVisible: false,
-        title: "",
-      });
-      pane += 1;
-    }
 
     if (priceSeries) {
       const last = view[view.length - 1];
@@ -480,13 +538,13 @@ export function CandleChart({
       }
     }
 
-    const frame = `${settings.range}|${dates[0]}|${dates[dates.length - 1]}`;
+    const frame = `${settings.timeframe}|${settings.range}|${dates[0]}|${dates[dates.length - 1]}`;
     if (frame === frameRef.current && heldRange) chart.timeScale().setVisibleLogicalRange(heldRange);
     else {
       chart.timeScale().fitContent();
       frameRef.current = frame;
     }
-  }, [ready, view, settings, overlayLists, height]);
+  }, [ready, view, computed, settings, overlayLists, height]);
 
   const total = containerHeight(height, settings.studies);
 
@@ -504,6 +562,9 @@ export function CandleChart({
           </div>
         )}
       </div>
+      {!failed && view.length > 0 && settings.timeframe !== "1d" && (
+        <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">{describeSeries(series)}</p>
+      )}
     </div>
   );
 }

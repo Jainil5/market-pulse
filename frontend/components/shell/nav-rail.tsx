@@ -8,6 +8,7 @@ import {
   Briefcase,
   ChartCandlestick,
   Database,
+  Filter,
   FlaskConical,
   LayoutDashboard,
   Newspaper,
@@ -21,6 +22,7 @@ import { cn } from "@/lib/utils";
 export const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: LayoutDashboard, hint: "Market board" },
   { href: "/stocks", label: "Stocks", icon: Table2, hint: "NSE directory" },
+  { href: "/screener", label: "Screener", icon: Filter, hint: "Conditions & screens" },
   { href: "/chart", label: "Charts", icon: ChartCandlestick, hint: "In-house charting" },
   { href: "/watchlist", label: "Watchlist", icon: Star, hint: "Your lists" },
   { href: "/portfolio", label: "Portfolio", icon: Briefcase, hint: "Positions & P&L" },
@@ -95,7 +97,7 @@ export function NavRail() {
         </div>
       </nav>
 
-      <nav className="scrollbar-thin flex gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)] px-2 py-1.5 lg:hidden">
+      <nav className="scrollbar-thin flex w-full shrink-0 gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)] px-2 py-1.5 lg:hidden">
         {NAV_ITEMS.map((item) => (
           <NavItem key={item.href} item={item} active={isActive(item.href)} compact />
         ))}

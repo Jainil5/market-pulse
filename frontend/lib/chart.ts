@@ -1,3 +1,5 @@
+import { DEFAULT_STUDIES, PANE_IDS, STUDIES, type StudyId } from "@/lib/studies";
+import { isTimeframe, type TimeframeKey } from "@/lib/timeframes";
 import type { Candle } from "@/lib/types";
 
 /**
@@ -6,25 +8,21 @@ import type { Candle } from "@/lib/types";
  * The chart is driven by the CSV store (data/prices/*.csv, one row per session),
  * so a "range" is a count of sessions rather than a date span — that keeps the
  * server render clock-free and makes 1M/3M/6M/1Y mean the same thing on a holiday
- * as on a full trading week.
+ * as on a full trading week. Weekly and monthly bars are *derived* from those
+ * daily rows (see lib/timeframes.ts); the store has no intraday data, so 1H and
+ * below are not offered.
  */
 
 export type ChartType = "candles" | "bars" | "line" | "area";
 export type RangeKey = "1M" | "3M" | "6M" | "1Y" | "MAX";
 
-export interface ChartStudies {
-  sma20: boolean;
-  sma50: boolean;
-  ema20: boolean;
-  bollinger: boolean;
-  volume: boolean;
-  rsi: boolean;
-  macd: boolean;
-}
+/** Which studies are on. Keys come from the study registry, ids only. */
+export type ChartStudies = Record<StudyId, boolean>;
 
 export interface ChartSettings {
   type: ChartType;
   range: RangeKey;
+  timeframe: TimeframeKey;
   studies: ChartStudies;
   log: boolean;
 }
@@ -47,29 +45,14 @@ export const RANGES: { key: RangeKey; sessions: number; label: string }[] = [
   { key: "MAX", sessions: Number.MAX_SAFE_INTEGER, label: "Max" },
 ];
 
-export const STUDY_LABELS: Record<keyof ChartStudies, string> = {
-  sma20: "SMA 20",
-  sma50: "SMA 50",
-  ema20: "EMA 20",
-  bollinger: "Bollinger 20·2",
-  volume: "Volume",
-  rsi: "RSI 14",
-  macd: "MACD 12·26·9",
-};
-
-export const DEFAULT_STUDIES: ChartStudies = {
-  sma20: true,
-  sma50: false,
-  ema20: false,
-  bollinger: false,
-  volume: true,
-  rsi: false,
-  macd: false,
-};
+export const STUDY_LABELS: Record<StudyId, string> = Object.fromEntries(
+  (Object.keys(STUDIES) as StudyId[]).map((id) => [id, STUDIES[id].label]),
+) as Record<StudyId, string>;
 
 export const DEFAULT_SETTINGS: ChartSettings = {
   type: "candles",
   range: "6M",
+  timeframe: "1d",
   studies: DEFAULT_STUDIES,
   log: false,
 };
@@ -82,8 +65,10 @@ export function sessionsFor(range: RangeKey): number {
 export const STUDY_PANE_HEIGHT = 96;
 export const PANE_SEPARATOR = 8;
 
-function studyPanes(studies: ChartStudies): number {
-  return [studies.volume, studies.rsi, studies.macd].filter(Boolean).length;
+/** Panes stack in registry order (see computeStudies), so switching one on only
+ * ever appends below the ones already there. */
+export function studyPanes(studies: ChartStudies): number {
+  return PANE_IDS.reduce((count, id) => count + (studies[id] ? 1 : 0), 0);
 }
 
 /**
@@ -113,6 +98,11 @@ function bool(value: unknown, fallback: boolean): boolean {
 /**
  * localStorage may hold anything (an old shape, a hand-edit, a half-written
  * object), so settings are rebuilt field by field instead of trusted.
+ *
+ * Study settings from before the registry existed are picked up unchanged: the
+ * seven original ids (sma20, sma50, ema20, bollinger, volume, rsi, macd) kept
+ * their names, so an old layout or saved chart just gets the new studies turned
+ * off. Keys that are not study ids are dropped rather than written back.
  */
 export function normaliseSettings(raw: unknown): ChartSettings {
   if (typeof raw !== "object" || raw === null) return DEFAULT_SETTINGS;
@@ -123,24 +113,22 @@ export function normaliseSettings(raw: unknown): ChartSettings {
   const range = RANGES.some((item) => item.key === value.range)
     ? (value.range as RangeKey)
     : DEFAULT_SETTINGS.range;
+  const timeframe = isTimeframe(value.timeframe) ? value.timeframe : DEFAULT_SETTINGS.timeframe;
   const studies = (
     typeof value.studies === "object" && value.studies !== null
       ? value.studies
       : {}
   ) as Record<string, unknown>;
+  const next: ChartStudies = { ...DEFAULT_STUDIES };
+  for (const id of Object.keys(STUDIES) as StudyId[]) {
+    next[id] = bool(studies[id], DEFAULT_STUDIES[id]);
+  }
   return {
     type,
     range,
+    timeframe,
     log: bool(value.log, DEFAULT_SETTINGS.log),
-    studies: {
-      sma20: bool(studies.sma20, DEFAULT_STUDIES.sma20),
-      sma50: bool(studies.sma50, DEFAULT_STUDIES.sma50),
-      ema20: bool(studies.ema20, DEFAULT_STUDIES.ema20),
-      bollinger: bool(studies.bollinger, DEFAULT_STUDIES.bollinger),
-      volume: bool(studies.volume, DEFAULT_STUDIES.volume),
-      rsi: bool(studies.rsi, DEFAULT_STUDIES.rsi),
-      macd: bool(studies.macd, DEFAULT_STUDIES.macd),
-    },
+    studies: next,
   };
 }
 
