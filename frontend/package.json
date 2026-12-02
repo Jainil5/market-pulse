@@ -8,7 +8,10 @@
     "start": "next start",
     "lint": "eslint",
     "check:indicators": "node --experimental-strip-types scripts/check-indicators.mjs",
-    "check:screener": "node --experimental-strip-types scripts/check-screener.mjs"
+    "check:screener": "node --experimental-strip-types scripts/check-screener.mjs",
+    "check:profile": "node --experimental-strip-types scripts/check-profile.mjs",
+    "check:alerts": "node --experimental-strip-types scripts/check-alerts.mjs",
+    "check:portfolio": "node --experimental-strip-types scripts/check-portfolio.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",

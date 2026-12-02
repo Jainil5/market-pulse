@@ -56,6 +56,9 @@ const MUTED = "#8d99ae";
  */
 const COMPARE_SCALE = "compare";
 
+/** Shared empty value, so a chart without levels keeps the same prop identity. */
+const NO_LEVELS: ChartLevel[] = [];
+
 /**
  * One colour per overlay symbol. Deliberately none of the study colours in
  * lib/studies.ts, so a compare line can never be mistaken for a moving average.
@@ -77,6 +80,13 @@ export interface ChartOverlay {
   symbol: string;
   /** Sessions the overlay shares with the primary symbol, oldest first. */
   points: { date: string; close: number }[];
+}
+
+/** A horizontal price line the caller measured elsewhere, e.g. the volume-profile levels. */
+export interface ChartLevel {
+  price: number;
+  label: string;
+  color: string;
 }
 
 interface StudyReadout {
@@ -186,12 +196,15 @@ export function CandleChart({
   candles,
   settings,
   overlays = [],
+  levels = NO_LEVELS,
   height = 420,
   className,
 }: {
   candles: Candle[];
   settings: ChartSettings;
   overlays?: ChartOverlay[];
+  /** Price lines on the price pane, labelled (POC / VAH / VAL). */
+  levels?: ChartLevel[];
   height?: number;
   className?: string;
 }) {
@@ -512,6 +525,20 @@ export function CandleChart({
         axisLabelVisible: true,
         title: "",
       });
+      // Profile levels are measured over this same window, so every one of them is a
+      // price the candles actually reached. They share the price pane rather than a
+      // scale of their own because they *are* prices.
+      for (const level of levels) {
+        if (!Number.isFinite(level.price)) continue;
+        priceSeries.createPriceLine({
+          price: level.price,
+          color: level.color,
+          lineWidth: 1,
+          lineStyle: lwc.LineStyle.Solid,
+          axisLabelVisible: true,
+          title: level.label,
+        });
+      }
       priceSeries.priceScale().applyOptions({
         mode: settings.log ? lwc.PriceScaleMode.Logarithmic : lwc.PriceScaleMode.Normal,
         scaleMargins: overlayLists.length > 0 ? { top: 0.06, bottom: 0.52 } : { top: 0.08, bottom: 0.08 },
@@ -544,7 +571,7 @@ export function CandleChart({
       chart.timeScale().fitContent();
       frameRef.current = frame;
     }
-  }, [ready, view, computed, settings, overlayLists, height]);
+  }, [ready, view, computed, settings, overlayLists, levels, height]);
 
   const total = containerHeight(height, settings.studies);
 

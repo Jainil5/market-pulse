@@ -12,6 +12,7 @@ import {
   formatPct,
   formatSignedINR,
 } from "@/lib/format";
+import { PortfolioAnalytics } from "@/components/portfolio-analytics";
 import { buildPositions, portfolioTotals, sectorExposure, topWeight } from "@/lib/portfolio";
 import { STORAGE_KEYS, downloadJson, useLocalState } from "@/lib/storage";
 import type { Holding, Quote } from "@/lib/types";
@@ -88,6 +89,11 @@ export function PortfolioBoard({
           value={formatSignedINR(totals.pnl)}
           tone={totals.pnl >= 0 ? "up" : "down"}
           delta={<span className={cn("text-xs font-medium", changeTone(totals.pnlPct))}>{formatPct(totals.pnlPct)}</span>}
+          hint={
+            totals.unpriced > 0
+              ? `${totals.unpriced} unpriced line${totals.unpriced === 1 ? "" : "s"} excluded`
+              : undefined
+          }
         />
         <StatTile
           label="Day P&L"
@@ -325,11 +331,14 @@ export function PortfolioBoard({
         </div>
       )}
 
+      {positions.length > 0 && <PortfolioAnalytics holdings={holdings} positions={positions} totals={totals} />}
+
       {totals.unpriced > 0 && (
         <p className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
           <Pill tone="warn">{totals.unpriced} unpriced</Pill>
-          Some holdings have no rows in data/prices. Run <code>python -m jobs.update_market_data</code> —
-          meanwhile their P&amp;L is skipped, not assumed flat.
+          {formatCompactINR(totals.unpricedInvested)} of cost has no rows in data/prices. Run{" "}
+          <code>python -m jobs.update_prices</code> — meanwhile that money is left out of P&amp;L rather
+          than assumed flat or assumed lost.
           <Link href="/stocks" className="text-[var(--brand)] hover:underline">
             Check the directory
           </Link>

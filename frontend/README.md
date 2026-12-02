@@ -25,12 +25,15 @@ npx tsc --noEmit
 npm run build && npm start
 npm run check:indicators   # studies vs textbook recomputation (105 comparisons)
 npm run check:screener     # screener columns, filter semantics, bar aggregation
+npm run check:profile      # volume-profile bins, value area, HVN/LVN, overhead/support
+npm run check:alerts       # 21 condition kinds, all/any truth table, cross semantics
+npm run check:portfolio    # P&L series, volatility, drawdown, VaR, contributors, r
 ```
 
-Both checkers import the app's own `lib/` modules (via `scripts/alias-loader.mjs`)
-and recompute every number a second way, straight from the definitions. They run
-on `../data/prices/*.csv` when the store is present and on a fixed synthetic
-series when it is not, so they can run without a data checkout.
+The five checkers import the app's own `lib/` modules (via `scripts/alias-loader.mjs`)
+and recompute every number a second way — from hand-worked fixtures whose answer is
+written into the script, then again from `../data/prices/*.csv` when the store is
+present, so they can run without a data checkout and still prove the arithmetic.
 
 ## Structure
 
@@ -41,14 +44,17 @@ app/
                        and .panel / .mi-table / .mi-label utilities
   page.tsx             market overview (breadth, sector heat, movers, news, tape)
   chart/               in-house chart workspace (?symbol=&compare= deep links,
-                        21 studies, 1D/1W/1M/3M bars, multi-timeframe read)
+                        21 studies, 1D/1W/1M/3M bars, multi-timeframe read,
+                        volume profile with POC/VAH/VAL price lines)
   stocks/              directory board + [symbol] detail page
   screener/            condition builder over every stored symbol (deep links:
                         ?sector=&sort=&dir=, CSV export, saved screens)
   watchlist/           browser-local watchlists
-  portfolio/           holdings book, P&L, allocation
+  portfolio/           holdings book, P&L, allocation, sector exposure + risk
+                        analytics (value line, vol, Sharpe, drawdown, VaR, r grid)
   news/                news dashboard with text/symbol/source/relevance/event filters
-  alerts/              alert creation + evaluated status board + cloud sync panel
+  alerts/              multi-condition rule builder + per-condition status board +
+                        cloud sync panel (worker-supported vs browser-only kinds)
   research/            AI research chat
   predictions/         walk-forward verdict, model registry, folds, reliability
                        bars and published signals (?horizon=&model= deep links)
@@ -60,14 +66,21 @@ app/
 components/
   shell/               nav rail, top bar, index strip, symbol search
   candle-chart.tsx     lightweight-charts renderer: price series + studies from
-                       lib/studies.ts, stacked panes, marks/zero lines, compare
-                       lines, crosshair legend, resampled bars + caption
+                       lib/studies.ts, stacked panes, marks/zero lines, caller-supplied
+                       labelled price lines (profile POC/VAH/VAL), compare lines,
+                       crosshair legend, resampled bars + caption
   chart-workspace.tsx  symbol rail, toolbar, ranges, timeframe switch, indicator
                        picker (search/categories/presets), saved layouts
   timeframe-readout.tsx  daily/weekly/monthly/quarterly table with the indicator
                        votes behind each read, expandable per timeframe
   screener-board.tsx   conditions editor, sector chips, presets, sortable board,
                        selection → chart/watchlist, CSV export, saved screens
+  volume-profile.tsx   SVG distribution of the visible window: bucket rows, POC /
+                       VAH / VAL summary, HVN-LVN and gap counts, overhead vs support
+                       read, bin and value-area controls (pure view, no fetching)
+  portfolio-analytics.tsx risk panel over /api/candles: window switch, indexed value
+                       line, vol/Sharpe/drawdown/VaR tiles, P&L contribution bars and
+                       the correlation grid, with gaps named instead of guessed
   trading-view.tsx     embed-widget wrappers (chart, gauge, symbol info, tape,
                        events, mini strip) + inline fallbacks
   fundamentals.tsx     valuation panel, estimate-vs-actual earnings history,
@@ -85,8 +98,9 @@ lib/
   market.ts            pure aggregations: sector stats, breadth, spikes, digest
   chart.ts             chart state model: types, session-based ranges, study
                        labels, symbol-token validation, settings/layout
-                       normalisation (per-study record + timeframe), pane-height
-                       math
+                       normalisation (per-study record + timeframe, profile on/off,
+                       bins and value area), pane-height math, visibleCandles() so
+                       the profile is measured on exactly the drawn window
   indicators.ts        SMA/EMA (SMA-seeded)/RSI (Wilder)/MACD 12·26·9/Bollinger,
                        plus ATR, ADX (+DI/-DI), Stochastic, Supertrend, OBV, ROC,
                        MFI, CCI, Williams %R, VWAP, Keltner, Ichimoku,
@@ -102,16 +116,28 @@ lib/
                        row builder from price + fundamentals + studies, condition
                        engine that counts unknowns, presets, saved-screen
                        normalisation, CSV writer
-  alerts.ts            rule model + evaluateAlerts() against the snapshot,
-                       including results_beat/results_miss vs estimates
-                       (mirrored in backend/services/alerts for delivery)
+  alerts.ts            rule model with per-rule conditions (all/any), evaluateAlerts()
+                       against the snapshot and against stored candles: 21 kinds,
+                       crosses that only fire on the printing session, needs-data
+                       verdicts that name jobs.update_prices, and the worker/browser
+                       split (kindMeta.worker) mirrored in backend/services/alerts
   freshness.ts         price/news/coverage/fundamentals/event-read levels for the
                        status chip and /status verdict
   research.ts          the gate checklist, verdict state machine (never_ran /
                        no_data / not_validated / validated / validated_stale) and
                        number formatting for /predictions — pure, takes `now`
   supabase.ts          optional client — returns null when env is unset
-  portfolio.ts         position valuation helpers
+  portfolio.ts         position valuation + book totals, then the risk analytics:
+                       buildPortfolioSeries (union sessions, carry capped at 3,
+                       composition breaks excluded from returns), wealthIndex,
+                       portfolioRisk (vol, Sharpe vs a stated rf, max drawdown, 5%
+                       historical VaR, best/worst, win rate), holdingContributions,
+                       effectivePositions and correlationReport (Pearson on shared
+                       sessions only)
+  volume-profile.ts    OHLC volume distribution for the visible window: uniform
+                       spread of each session's volume across its own high-low range,
+                       POC argmax, value area grown contiguously from the POC,
+                       HVN/LVN nodes, profileGap() for honest short-history states
   tradingview.ts       NSE: symbol prefixes, deep links, widget script URLs
   storage.ts           localStorage hook (hydrated gate, quota-safe)
   browser-store.ts     cross-page writes (add symbol to watchlist, save holding)
@@ -187,6 +213,28 @@ lib/
   study with too little history becomes an explicit `unavailable` entry, never a
   neutral vote. Nothing here joins `data/research/signals.csv`: that file is only
   ever written by the walk-forward gate on `/predictions`.
+- **The volume profile is an OHLC approximation and says so.** Each session's volume
+  is spread evenly across that session's own high-low range
+  (`lib/volume-profile.ts`), because the store has daily bars and no tick tape — the
+  panel prints that limitation under the chart, POC/VAH/VAL are drawn from the same
+  window the candles show (`visibleCandles()` in `lib/chart.ts`), and a window with
+  fewer than 5 usable sessions reports `jobs.update_prices` instead of drawing an
+  empty histogram. A single day's volume spike is never described as an auction.
+- **An alert either measured something or it did not.** `evaluateAlerts()` returns a
+  verdict per condition: `triggered`, `watching` with the observed value, or `stale`
+  naming the job that would fill the gap. A history shorter than the period is `stale`
+  — not "not triggered" — a cross only fires on the session that prints it (and reports
+  when the last one was otherwise), a degenerate RSI window is labelled an artifact, and
+  the board counts the 12 indicator kinds the browser measures because
+  `backend/services/alerts/engine.py` does not evaluate them yet, so an exported rule
+  file cannot quietly promise an email that will never arrive.
+- **Portfolio risk is like-for-like or it is not printed.** `buildPortfolioSeries()`
+  marks each session as priced, carried (max 3 sessions) or absent, and refuses to call
+  a session where the priced set changed a return; annualised figures need 20 such
+  sessions, Sharpe names its 6.5% risk-free assumption because the store has no rate
+  data, correlation is Pearson on the dates both symbols actually traded, an unpriced
+  holding is excluded from P&L rather than written off, and the contribution column
+  sums to the book's P&L %.
 - **The screener counts what it dropped.** A condition on a field a symbol has no
   value for excludes that symbol *and* is reported ("N symbols dropped for having
   no value on a filtered field"), valuation columns state that they come from a

@@ -149,7 +149,6 @@ const ref = {
       let pos = 0;
       let neg = 0;
       for (let j = i - period + 1; j <= i; j += 1) {
-        const flow = (tp[j] * candles[j].volume) - (tp[j - 1] * candles[j - 1].volume);
         if (tp[j] > tp[j - 1]) pos += tp[j] * candles[j].volume;
         else if (tp[j] < tp[j - 1]) neg += tp[j] * candles[j].volume;
       }

@@ -1,5 +1,5 @@
 import { DEFAULT_STUDIES, PANE_IDS, STUDIES, type StudyId } from "@/lib/studies";
-import { isTimeframe, type TimeframeKey } from "@/lib/timeframes";
+import { isTimeframe, resample, type TimeframeKey } from "@/lib/timeframes";
 import type { Candle } from "@/lib/types";
 
 /**
@@ -25,6 +25,12 @@ export interface ChartSettings {
   timeframe: TimeframeKey;
   studies: ChartStudies;
   log: boolean;
+  /** Volume profile of the visible window, plus its POC/VAH/VAL lines. */
+  profile: boolean;
+  /** Price buckets the profile is built from (lib/volume-profile.ts clamps 4…120). */
+  profileBins: number;
+  /** Share of volume the value area is grown to cover. */
+  profileArea: number;
 }
 
 /** A named symbol set + study config, saved in this browser. */
@@ -55,7 +61,17 @@ export const DEFAULT_SETTINGS: ChartSettings = {
   timeframe: "1d",
   studies: DEFAULT_STUDIES,
   log: false,
+  profile: false,
+  profileBins: 24,
+  profileArea: 0.7,
 };
+
+/** The profile controls offered in the toolbar; lib/volume-profile.ts has the hard clamps. */
+export const PROFILE_BINS = [16, 24, 36, 48];
+export const PROFILE_AREAS = [
+  { value: 0.7, label: "70%" },
+  { value: 0.8, label: "80%" },
+];
 
 export function sessionsFor(range: RangeKey): number {
   return RANGES.find((item) => item.key === range)?.sessions ?? 126;
@@ -86,6 +102,19 @@ export function clampRange(candles: Candle[], range: RangeKey): Candle[] {
   return sessions >= candles.length ? candles : candles.slice(candles.length - sessions);
 }
 
+/**
+ * The sessions a chart actually draws: aggregated to the chosen timeframe, then
+ * trimmed to the range. Anything measured "on screen" — the volume profile, its
+ * POC/VAH/VAL lines — has to go through here, or it would quietly describe a
+ * different window than the one the user is looking at.
+ */
+export function visibleCandles(
+  candles: Candle[],
+  settings: Pick<ChartSettings, "timeframe" | "range">,
+): Candle[] {
+  return clampRange(resample(candles, settings.timeframe).candles, settings.range);
+}
+
 /** Ticker tokens only: these go into fetch URLs and localStorage. */
 export function isSymbolToken(value: string): boolean {
   return /^[A-Z0-9&._-]{1,24}$/.test(value);
@@ -93,6 +122,12 @@ export function isSymbolToken(value: string): boolean {
 
 function bool(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
+}
+
+/** localStorage holds numbers of any shape, including none at all. */
+function num(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
 }
 
 /**
@@ -128,6 +163,11 @@ export function normaliseSettings(raw: unknown): ChartSettings {
     range,
     timeframe,
     log: bool(value.log, DEFAULT_SETTINGS.log),
+    profile: bool(value.profile, DEFAULT_SETTINGS.profile),
+    // The panel offers PROFILE_BINS / PROFILE_AREAS, but a hand-edit outside those
+    // lists still lands inside the range lib/volume-profile.ts accepts.
+    profileBins: Math.round(num(value.profileBins, DEFAULT_SETTINGS.profileBins, 4, 120)),
+    profileArea: num(value.profileArea, DEFAULT_SETTINGS.profileArea, 0.1, 1),
     studies: next,
   };
 }

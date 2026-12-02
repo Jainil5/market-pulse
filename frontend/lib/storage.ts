@@ -11,6 +11,7 @@ export const STORAGE_KEYS = {
   watchlists: "mi.watchlists.v1",
   activeWatchlist: "mi.watchlists.active.v1",
   portfolio: "mi.portfolio.v1",
+  portfolioWindow: "mi.portfolio.window.v1",
   alerts: "mi.alerts.v1",
   research: "mi.research.v1",
   layout: "mi.layout.v1",

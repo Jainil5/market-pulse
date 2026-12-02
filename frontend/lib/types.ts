@@ -123,7 +123,32 @@ export type AlertKind =
   // Results-day kinds: value is the minimum EPS surprise in percent, and they
   // need data/earnings.csv (jobs.update_fundamentals) in the store.
   | "results_beat"
-  | "results_miss";
+  | "results_miss"
+  // Indicator kinds: read data/prices/*.csv history in the browser (see the
+  // `worker` flag in lib/alerts.ts — engine.py does not evaluate these yet).
+  | "close_above_sma"
+  | "close_below_sma"
+  | "sma_cross_up"
+  | "sma_cross_down"
+  | "rsi_above"
+  | "rsi_below"
+  | "macd_cross_up"
+  | "macd_cross_down"
+  | "new_high"
+  | "new_low"
+  | "pullback"
+  | "atr_move";
+
+/** What a condition reads, so the UI can say which job fills a gap. */
+export type AlertSource = "quote" | "history" | "news" | "earnings";
+
+export type AlertMatch = "all" | "any";
+
+/** One condition of a rule. A rule's first condition is its kind/value pair. */
+export interface AlertCondition {
+  kind: AlertKind;
+  value: number | string;
+}
 
 export type AlertChannel = "app" | "email" | "telegram" | "webhook";
 
@@ -139,15 +164,30 @@ export interface AlertRule {
   active: boolean;
   createdAt: string;
   note?: string;
+  /** Additional conditions on the same symbol, combined by `match`. */
+  with?: AlertCondition[];
+  /** How the conditions combine. Missing means "all", the sensible default. */
+  match?: AlertMatch;
 }
 
 export type AlertState = "triggered" | "watching" | "stale";
+
+/** One condition's outcome, kept so the board can show which half failed. */
+export interface ConditionStatus {
+  kind: AlertKind;
+  value: number | string;
+  state: AlertState;
+  detail: string;
+  observed: number | null;
+}
 
 export interface AlertStatus {
   rule: AlertRule;
   state: AlertState;
   detail: string;
   observed: number | null;
+  /** Every condition of the rule, in the order they were entered. */
+  conditions: ConditionStatus[];
 }
 
 /** A position in the portfolio, priced against data/prices/*.csv. */

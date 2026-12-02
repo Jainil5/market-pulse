@@ -4,9 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Bookmark, Download, FileUp, Layers, Plus, Search, X } from "lucide-react";
 
-import { CandleChart, OVERLAY_COLORS, type ChartOverlay } from "@/components/candle-chart";
+import { CandleChart, OVERLAY_COLORS, type ChartLevel, type ChartOverlay } from "@/components/candle-chart";
 import { Panel } from "@/components/ui-kit";
 import { TimeframeReadout } from "@/components/timeframe-readout";
+import { VolumeProfilePanel } from "@/components/volume-profile";
 import {
   CHART_TYPES,
   DEFAULT_SETTINGS,
@@ -18,6 +19,7 @@ import {
   normaliseLayouts,
   normaliseSettings,
   studyPanes,
+  visibleCandles,
   type ChartLayout,
   type ChartSettings,
   type ChartType,
@@ -29,6 +31,7 @@ import {
   type StudyId,
 } from "@/lib/studies";
 import { TIMEFRAMES } from "@/lib/timeframes";
+import { buildVolumeProfile, profileGap, profileLevels } from "@/lib/volume-profile";
 import { downloadJson, localId, STORAGE_KEYS, useLocalState } from "@/lib/storage";
 import { tvSymbolUrl } from "@/lib/tradingview";
 import type { Candle } from "@/lib/types";
@@ -75,6 +78,8 @@ const MAX_SYMBOLS = 12;
 // does not re-run the chart's memos on every parent render.
 const NO_SERIES: SeriesRow[] = [];
 const NO_SYMBOLS: string[] = [];
+const NO_CANDLES: Candle[] = [];
+const NO_LEVELS: ChartLevel[] = [];
 
 const TYPE_LABELS: Record<ChartType, string> = {
   candles: "Candles",
@@ -427,6 +432,31 @@ export function ChartWorkspace({
       .filter((overlay) => overlay.points.length > 1);
   }, [bySymbol, primary, settings.range, symbols]);
 
+  // The profile is measured on the exact sessions the chart draws, so its POC/VAH/VAL
+  // lines cannot describe a window wider than the one on screen.
+  const windowCandles = useMemo(
+    () => (primary ? visibleCandles(primary.candles, settings) : NO_CANDLES),
+    [primary, settings],
+  );
+  const profile = useMemo(
+    () =>
+      settings.profile
+        ? buildVolumeProfile(windowCandles, {
+            bins: settings.profileBins,
+            valueArea: settings.profileArea,
+          })
+        : null,
+    [settings.profile, settings.profileBins, settings.profileArea, windowCandles],
+  );
+  const levels = useMemo<ChartLevel[]>(
+    () => (profile ? profileLevels(profile) : NO_LEVELS),
+    [profile],
+  );
+  const profileGapNote = useMemo(
+    () => (profile ? "" : profileGap(windowCandles)),
+    [profile, windowCandles],
+  );
+
   const patch = (next: Partial<ChartSettings>) =>
     setStoredSettings({ ...settings, ...next } satisfies ChartSettings);
   const patchStudies = (key: StudyId) =>
@@ -644,6 +674,13 @@ export function ChartWorkspace({
           <ToolButton active={settings.log} onClick={() => patch({ log: !settings.log })} title="Logarithmic price axis">
             Log
           </ToolButton>
+          <ToolButton
+            active={settings.profile}
+            onClick={() => patch({ profile: !settings.profile })}
+            title="Volume profile of the visible window, with POC / VAH / VAL lines on the price pane"
+          >
+            Profile
+          </ToolButton>
         </div>
         <IndicatorPicker
           studies={settings.studies}
@@ -733,7 +770,20 @@ export function ChartWorkspace({
           candles={primary?.candles ?? []}
           settings={settings}
           overlays={overlays}
+          levels={levels}
           height={height}
+        />
+      )}
+
+      {settings.profile && (
+        <VolumeProfilePanel
+          profile={profile}
+          gap={profileGapNote}
+          bins={settings.profileBins}
+          valueArea={settings.profileArea}
+          onBins={(next) => patch({ profileBins: next })}
+          onValueArea={(next) => patch({ profileArea: next })}
+          className="border-t border-[var(--border)] pt-3"
         />
       )}
 

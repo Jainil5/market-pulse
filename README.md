@@ -70,6 +70,13 @@ live ticks, intraday bars and drawing tools.
     `lib/indicators.ts` is cross-checked twice — `npm run check:indicators`
     (7 series × 105 comparisons, largest deviation 1.3e-11) and
     `npm run check:screener` for the columns, filter semantics and bar aggregation.
+  - **Volume profile** — the `Profile` toggle on `/chart` builds the visible window's
+    distribution from each session's own high-low range (an OHLC approximation, and
+    the panel says so), in 16/24/36/48 buckets with a 70% or 80% value area. POC,
+    VAH and VAL are drawn as price lines on the price pane, and the readout separates
+    overhead supply from support around the last close and counts high/low-volume
+    nodes and gaps. `npm run check:profile` pins the binning, the value-area growth
+    rule and the node labels against hand-computed distributions.
   - **Stock screener** (`/screener`) — up to 8 conditions over 23 fields (price,
     volume ratio, position in the stored range, RSI/ADX/MACD histogram/ROC/ATR%,
     Supertrend and gold-cross flags, plus the fundamentals snapshot), sector chips,
@@ -90,11 +97,27 @@ live ticks, intraday bars and drawing tools.
     52-week/volume sheet, and one-click alert shortcuts.
   - **Watchlists** — multiple browser-local lists, seed-from-gainers, news
     counts per symbol, export.
-  - **Portfolio dashboard** — holdings book, valuation vs. last close,
-    overall/day P&L, allocation and sector-exposure bars.
-  - **Alert creation interface** — price/change/volume/news/results rules
-    evaluated against the current snapshot, with triggered/watching/needs-data
-    status, and an export the delivery worker reads.
+  - **Portfolio dashboard** — holdings book, valuation vs. last close, overall/day
+    P&L, allocation and sector-exposure bars, plus **risk analytics** measured over
+    stored sessions: an indexed value line, annualised volatility, Sharpe against an
+    explicitly stated risk-free assumption, max drawdown with its peak/trough/recovery
+    dates, historical 5% session-loss VaR, best/worst sessions, each line's P&L
+    contribution (the parts add to the book's P&L %), effective number of lines and a
+    pairwise Pearson correlation grid on shared sessions. Sessions where the priced set
+    changes are dropped from the return series instead of being faked, and a line with
+    no rows in `data/prices` is excluded from P&L rather than written off.
+    `npm run check:portfolio` proves the arithmetic on hand-worked books.
+  - **Smart alerts** — 21 condition types and multi-condition rules (`all` / `any`),
+    each rule showing a verdict per condition rather than one blended label: last-close
+    and move rules, news keyword/source, results beat/miss, and indicator conditions
+    measured from stored candles — close vs SMA, SMA/EMA crosses, RSI bands, MACD
+    crosses, N-session highs/lows, pullback from a peak and ATR-sized moves. A crossing
+    condition fires only on the session that prints the cross (it reports when the last
+    one happened otherwise), history too short for a period is reported as **needs data
+    naming `jobs.update_prices`**, never as "not triggered", and the board states which
+    12 kinds the browser measures because `engine.py` does not evaluate them yet.
+    `npm run check:alerts` covers the truth table, the cross semantics and the
+    indicator values against hand-computed series.
   - **Alert delivery + daily digest** — `jobs.deliver_alerts` sends email for
     rules that newly fired (deduped per session/story) and `jobs.send_digest`
     sends the close-of-day board; both default to an on-disk outbox so they run
@@ -226,12 +249,12 @@ server and renders the intelligence layer. No database, no backend API process.
 | `/` | Market overview: session tiles, advance/decline breadth, sector heat, top gainers/losers, volume spikes, newest disclosures, index tape, events calendar. |
 | `/stocks` | Stock directory: search, sector chips, sortable quotes table with sparklines and spike flags, biggest movers / most-traded panels, plus a link to TradingView's own screener. |
 | `/stocks/[symbol]` | Detail page: snapshot tiles, our own chart for the stored sessions, TradingView symbol strip + advanced chart (Recharts fallback), fundamentals panel and estimate-vs-actual earnings history, per-symbol disclosures, sector peers, news timeline, technical gauge, alert shortcuts. |
-| `/chart` | In-house chart workspace: symbol rail (up to 12), chart type, session ranges, 21 studies from `lib/studies.ts`, 1D/1W/1M/3M bar aggregation, multi-timeframe read, log axis, compare lines, crosshair readout, saved layouts with export/import. Deep-linkable via `?symbol=&compare=`. |
+| `/chart` | In-house chart workspace: symbol rail (up to 12), chart type, session ranges, 21 studies from `lib/studies.ts`, 1D/1W/1M/3M bar aggregation, multi-timeframe read, volume profile with POC/VAH/VAL lines, log axis, compare lines, crosshair readout, saved layouts with export/import. Deep-linkable via `?symbol=&compare=`. |
 | `/screener` | Stock screener: up to 8 conditions across 23 price/technical/fundamental fields, sector chips, presets, sortable board, saved screens, CSV export, and a hand-off of any result set to `/chart`. Runs in the browser on the same rows the chart draws. Deep-linkable via `?sector=&sort=&dir=`. |
 | `/watchlist` | Multiple watchlists with news counts, alert links, seed-from-gainers, export. |
-| `/portfolio` | Holdings book with last-close valuation, overall/day P&L, weight and sector-exposure bars. |
+| `/portfolio` | Holdings book with last-close valuation, overall/day P&L, weight and sector-exposure bars, and risk analytics over stored sessions: indexed value line, volatility, Sharpe (stated rf assumption), max drawdown, 5% VaR, P&L contribution per line and a correlation grid. Windows: 90/180/365/750 sessions. |
 | `/news` | News dashboard: day-grouped feed filtered by text, symbol, source, mapping method, relevance and event type, with paging and a classifier read of the corpus (event mix, P4+ stories). |
-| `/alerts` | Alert board + creation: rule form (price, move, volume, news, results beat/miss), bulk add, triggered/watching/needs-data states, results and upcoming-report sections, rules export for the worker, optional cloud sign-in to sync rules. |
+| `/alerts` | Alert board + creation: 21 condition types with multi-condition `all`/`any` rules and a per-condition verdict, indicator conditions measured from `/api/candles` history, bulk add, triggered/watching/needs-data states, results and upcoming-report sections, rules export for the worker (browser-only kinds are labelled), optional cloud sign-in to sync rules. |
 | `/research` | AI research chat grounded in the CSV snapshot, with citation chips and a local-digest fallback. |
 | `/predictions` | Prediction research: the gate line by line, the model registry (IC, t-stat, AUC, hit rate and Brier against the majority baseline, calibration slope), per-fold walk-forward detail, reliability bars, and published signals only for specs that cleared the gate. Deep-linkable via `?horizon=&model=`. |
 | `/status` | Data-store diagnostics: coverage, session spread, source mix, fundamentals and event-read depth, the prediction-research verdict, job history, and what to run to fix gaps. |
@@ -442,12 +465,16 @@ npx tsc --noEmit     # types
 npm run build        # next build with cacheComponents + partial prerender
 npm run check:indicators  # every study vs a textbook recomputation (no test runner)
 npm run check:screener    # screener columns, filter semantics, bar aggregation
+npm run check:profile     # volume-profile binning, value area, HVN/LVN, overhead/support
+npm run check:alerts      # condition truth tables, cross semantics, indicator verdicts
+npm run check:portfolio   # P&L series, volatility, drawdown, VaR, contributions, r
 ```
 
-The two checkers are plain node scripts (`frontend/scripts/`) that import the app's
-own TypeScript through `--experimental-strip-types`, so indicator and screener
-correctness is verified even though the frontend has no test runner. They run on the
-CSV store when it is present and on a fixed synthetic series when it is not.
+The five checkers are plain node scripts (`frontend/scripts/`) that import the app's
+own TypeScript through `--experimental-strip-types`, so the analysis maths is verified
+even though the frontend has no test runner. Every assertion is pinned to an answer
+worked out by hand in the script, and each checker additionally runs against the CSV
+store when it is present (and says so when it is not).
 
 ### 4. Keeping the store fresh
 
@@ -664,8 +691,8 @@ worker in Phase 3).
 | 6 | Move store of record from CSVs to Supabase (migrations + sync ready) | planned |
 | 7 | Prediction research (walk-forward eval, calibration) | ✅ `jobs.evaluate_predictions` + `/predictions`: 9 pre-registered specs × 2 horizons, purged/embargoed expanding-window folds, rank IC + t-stat, per-date AUC, Brier and calibration slope against a majority-class baseline, and a 7-criterion gate fixed in config before the run. On the current store **no spec cleared it**, so `signals.csv` is deliberately empty — the forecasts stay unpublished |
 | 8 | Own charting layer — `lightweight-charts` candlesticks from the CSV store, saved layouts, multi-pane indicators | ✅ `/chart` + `/api/candles`: candles/bars/line/area, browser-saved layouts with export/import (drawings stay TradingView's) |
-| 9 | TradingView-style analysis on the data we actually have | ✅ this release: **21-study registry** (`lib/studies.ts`) with a searchable picker, presets and removable chips; **1D/1W/1M/3M** bar aggregation with a multi-timeframe read; **`/screener`** with 23 fields × 8 conditions, saved screens and CSV export; indicator and aggregation maths covered by `npm run check:indicators` and `npm run check:screener` |
-| 10 | Smart alerts (multi-condition, indicator-crossing, trailing), portfolio analytics (P&L series, drawdown, Sharpe, correlation, contributors), volume profile (VPOC/VAH/VAL) | planned — all three computable from the stored OHLCV, no new endpoint needed |
+| 9 | TradingView-style analysis on the data we actually have | ✅ shipped: **21-study registry** (`lib/studies.ts`) with a searchable picker, presets and removable chips; **1D/1W/1M/3M** bar aggregation with a multi-timeframe read; **`/screener`** with 23 fields × 8 conditions, saved screens and CSV export; indicator and aggregation maths covered by `npm run check:indicators` and `npm run check:screener` |
+| 10 | Smart alerts (multi-condition, indicator-crossing), portfolio analytics (P&L series, drawdown, Sharpe, correlation, contributors), volume profile (VPOC/VAH/VAL) | ✅ this release: **21 alert condition types** with `all`/`any` matching and per-condition verdicts (12 measured in the browser from `/api/candles`, labelled as such); **portfolio risk analytics** — indexed value line, annualised volatility, Sharpe against a stated 6.5% rf assumption, max drawdown with dates, historical 5% VaR, per-line P&L contribution and a Pearson correlation grid; **volume profile** on the chart with POC/VAH/VAL price lines. All three computed from the stored OHLCV, no new endpoint; `npm run check:profile` (829), `check:alerts` (340) and `check:portfolio` (349) pin the maths |
 | 11 | Backtesting on the Phase 7 discipline, a deterministic local "chart read" for AI chart analysis, an assistant grounded in screener/chart/portfolio context | planned — a backtest must not be published as an edge until the gate on `/predictions` clears it |
 | 12 | Options analytics, footprint charts, market replay | waiting on data — the store has no options chain, no intraday bars and no tick tape, so these ship as UI + math with empty states that name the endpoint the backend still has to provide |
 
